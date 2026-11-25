@@ -162,8 +162,8 @@
                 <h2 class="h5">Übersicht der Zeiterfassung</h2>
                 <div class="table-responsive" role="region" aria-label="Zeiterfassung aller Mitarbeiter" tabindex="0">
                   <table class="table table-sm mb-0 ns-report-time-table">
-                    <thead><tr><th scope="col">Datum</th><th scope="col">Mitarbeiter</th><th scope="col">Hinfahrt</th><th scope="col">Arbeitszeit</th><th scope="col">Pause</th><th scope="col">Rückfahrt</th><th scope="col" class="text-end">Hin-km</th><th scope="col" class="text-end">Rück-km</th><th scope="col" class="text-end">Gesamt-km</th><th scope="col" class="text-end">Übernachtungen</th></tr></thead>
-                    <tbody data-time-table-body=""><tr><td colspan="10" class="text-muted">Noch keine Zeiten erfasst.</td></tr></tbody>
+                    <thead><tr><th scope="col">Datum</th><th scope="col">Mitarbeiter</th><th scope="col">Hinfahrt</th><th scope="col">Arbeitszeit</th><th scope="col">Pause</th><th scope="col">Rückfahrt</th><th scope="col" class="text-end">Hin-km</th><th scope="col" class="text-end">Rück-km</th><th scope="col" class="text-end">Gesamt-km</th></tr></thead>
+                    <tbody data-time-table-body=""><tr><td colspan="9" class="text-muted">Noch keine Zeiten erfasst.</td></tr></tbody>
                     <tfoot data-time-table-totals=""/>
                   </table>
                 </div>
@@ -273,7 +273,7 @@
       </main>
         <script type="module" src="/nolte_stundenbericht/static/src/js/uuid.js?v=2"/>
         <script type="module" src="/nolte_stundenbericht/static/src/js/day_copy.js?v=1"/>
-        <script type="module" src="/nolte_stundenbericht/static/src/js/mobile.js?v=79"/>
+        <script type="module" src="/nolte_stundenbericht/static/src/js/mobile.js?v=80"/>
         <script type="module" src="/nolte_stundenbericht/static/src/js/company_search.js?v=1"/>
         <script type="module" src="/nolte_stundenbericht/static/src/js/flat_rates.js?v=2"/>
         <script type="module" src="/nolte_stundenbericht/static/src/js/return_trip.js?v=5"/>

@@ -257,7 +257,7 @@ document.addEventListener("DOMContentLoaded", () => {
         if (!entries.length) {
             const row = document.createElement("tr");
             const cell = document.createElement("td");
-            cell.colSpan = 10;
+            cell.colSpan = 9;
             cell.className = "text-muted";
             cell.textContent = "Noch keine Zeiten erfasst.";
             row.append(cell);
@@ -265,8 +265,7 @@ document.addEventListener("DOMContentLoaded", () => {
             return;
         }
         const types = ["outbound_travel", "work", "break", "return_travel"];
-        const totals = {minutes: [0, 0, 0, 0], outboundKm: 0, returnKm: 0, overnights: 0};
-        const seenEmployees = new Set();
+        const totals = {minutes: [0, 0, 0, 0], outboundKm: 0, returnKm: 0};
         const kilometersText = value => Number(value).toLocaleString("de-DE", {maximumFractionDigits: 1});
         const appendCell = (row, text, className = "") => {
             const cell = document.createElement("td");
@@ -315,21 +314,15 @@ document.addEventListener("DOMContentLoaded", () => {
             });
             const outboundKm = grouped[0].reduce((sum, item) => sum + Number(item.kilometers || 0), 0);
             const returnKm = grouped[3].reduce((sum, item) => sum + Number(item.kilometers || 0), 0);
-            // Overnight counts belong to the whole assignment, so show each
-            // employee's count only on their first day, as in the PDF.
-            const overnights = seenEmployees.has(employeeId) ? 0 : Number(employeeOvernights[employeeId] || 0);
-            seenEmployees.add(employeeId);
             totals.outboundKm += outboundKm;
             totals.returnKm += returnKm;
-            totals.overnights += overnights;
             [outboundKm, returnKm, outboundKm + returnKm].forEach(value => appendCell(row, value ? kilometersText(value) : "–", "text-end"));
-            appendCell(row, String(overnights), "text-end");
             body.append(row);
         });
         const totalRow = document.createElement("tr");
         appendCell(totalRow, "Gesamtsumme").colSpan = 2;
         totals.minutes.forEach(value => appendCell(totalRow, showDuration(value)));
-        [totals.outboundKm, totals.returnKm, totals.outboundKm + totals.returnKm, totals.overnights].forEach(value => appendCell(totalRow, kilometersText(value), "text-end"));
+        [totals.outboundKm, totals.returnKm, totals.outboundKm + totals.returnKm].forEach(value => appendCell(totalRow, kilometersText(value), "text-end"));
         footer.append(totalRow);
     };
     if (!field("serviceDate").value) field("serviceDate").value = new Date().toISOString().slice(0, 10);
@@ -338,7 +331,7 @@ document.addEventListener("DOMContentLoaded", () => {
     window.addEventListener("online", online);
     window.addEventListener("offline", online);
     document.head.insertAdjacentHTML("beforeend", '<link rel="manifest" href="/nolte_stundenbericht/manifest.webmanifest">');
-    if ("serviceWorker" in navigator) navigator.serviceWorker.register("/nolte_stundenbericht/service-worker.js?v=57", {scope: "/"}).catch(() => null);
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("/nolte_stundenbericht/service-worker.js?v=58", {scope: "/"}).catch(() => null);
     const boot = rpc("/nolte_stundenbericht/api/v1/bootstrap", entryTaskId ? {task_id: entryTaskId} : {}).then(data => {
         renderWorkTemplates(data.workTemplates || []);
         const countryField = field("countryRateKey");
