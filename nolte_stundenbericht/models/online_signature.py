@@ -5,12 +5,14 @@ import json
 import re
 import secrets
 from datetime import timedelta
+from email.utils import getaddresses
 from urllib.parse import urlsplit
 
 from PIL import Image
 from markupsafe import Markup
 from odoo import _, api, fields, models
 from odoo.exceptions import AccessError, UserError
+from odoo.tools import email_normalize
 
 
 class ServiceSignatureRequest(models.Model):
@@ -147,16 +149,6 @@ class ServiceReport(models.Model):
         if report.state not in ("draft", "returned"):
             raise UserError(_("Eine neue Anfrage ist nur für einen unbestätigten Bericht möglich. Eine bestehende Anfrage bitte zuerst widerrufen."))
         customer, company = report._signature_recipients()
-        identity = report._customer_mail_identity(company)
-        # Technicians need no general Contact/Creation privilege merely to
-        # send to the two addresses on a report they are allowed to access.
-        recipients = self.env["res.partner"].sudo()
-        for email in (customer, company):
-            recipients |= recipients.find_or_create(email, assert_valid_email=True)
-        base_url = self.env["ir.config_parameter"].sudo().get_param("nolte_stundenbericht.signature_base_url") or self.get_base_url()
-        parsed = urlsplit(base_url)
-        if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.query or parsed.fragment:
-            raise UserError(_("Für Kundenlinks muss eine gültige HTTPS-Basisadresse konfiguriert sein."))
         snapshot = json.dumps(report.preview_customer_snapshot(), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         digest = hashlib.sha256(snapshot.encode()).hexdigest()
         report.write({"state": "awaiting_signature", "customer_snapshot_payload": snapshot, "customer_snapshot_hash": digest, "server_revision": report.server_revision + 1})
@@ -175,17 +167,77 @@ class ServiceReport(models.Model):
         pdf, _fmt = renderer._render_qweb_pdf(report_ref, report.ids)
         attachment = self.env["ir.attachment"].sudo().create({"name": "Stundenbericht_%s_zur_Unterschrift.pdf" % report.name.replace("/", "-"), "raw": pdf, "mimetype": "application/pdf", "res_model": report._name, "res_id": report.id})
         request_record.write({"html_snapshot": html.decode("utf-8"), "pdf_attachment_id": attachment.id})
-        url = "%s/nolte_stundenbericht/sign/%s" % (base_url.rstrip("/"), token)
         report.message_post(body=_("Online-Unterschriftsanfrage von %s vorbereitet. Die Kundenfassung ist festgeschrieben; bitte die vorbereitete E-Mail senden. Der Link ist 14 Tage gültig.") % actor.name)
+        return self._signature_email_action(request_record, token)
+
+    def _signature_email_action(self, request_record, token):
+        self.ensure_one()
+        report = self.sudo()
+        customer, company = request_record.customer_email, request_record.company_email
+        identity = report._customer_mail_identity(company)
+        # Technicians need no general Contact/Creation privilege merely to
+        # send to the two addresses on a report they are allowed to access.
+        recipients = self.env["res.partner"].sudo()
+        for email in (customer, company):
+            recipients |= recipients.find_or_create(email, assert_valid_email=True)
+        base_url = self.env["ir.config_parameter"].sudo().get_param("nolte_stundenbericht.signature_base_url") or self.get_base_url()
+        parsed = urlsplit(base_url)
+        if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.query or parsed.fragment:
+            raise UserError(_("Für Kundenlinks muss eine gültige HTTPS-Basisadresse konfiguriert sein."))
+        url = "%s/nolte_stundenbericht/sign/%s" % (base_url.rstrip("/"), token)
         return {"type": "ir.actions.act_window", "name": _("Kundenunterschrift anfordern"), "res_model": "mail.compose.message", "view_mode": "form", "target": "new", "context": {
             "default_model": self._name, "default_res_ids": self.ids, "default_composition_mode": "comment", "default_subtype_xmlid": "mail.mt_comment",
             "default_partner_ids": [(6, 0, recipients.ids)], "default_email_from": identity["email_from"], "default_reply_to": identity["reply_to"],
             "default_notify_author": True, "default_notify_skip_followers": True,
             "default_subject": _("Bitte um Bestätigung: Stundenbericht %s") % report.name,
             "default_body": Markup("<p>Guten Tag,</p><p>bitte prüfen und unterschreiben Sie unseren Stundenbericht %s über diesen geschützten Link:</p><p><a href=\"%s\">Stundenbericht ansehen und unterschreiben</a></p><p>Der Link ist 14 Tage gültig. Nach der Bestätigung erhalten Sie den unterschriebenen Bericht als PDF. Alternativ können Sie die angehängte PDF unterschrieben zurücksenden.</p><p>Freundliche Grüße<br/>%s</p>") % (report.name, url, report.company_id.name),
-            "default_attachment_ids": [(6, 0, [attachment.id])],
+            "default_attachment_ids": [(6, 0, [request_record.pdf_attachment_id.id])],
             "default_nolte_signature_request_id": request_record.id,
         }}
+
+    can_resume_signature_email = fields.Boolean(compute="_compute_can_resume_signature_email")
+
+    @api.depends("state")
+    def _compute_can_resume_signature_email(self):
+        for report in self:
+            report.can_resume_signature_email = report.state == "awaiting_signature" and bool(
+                self.env["nolte.service.signature.request"].sudo().search_count([
+                    ("report_id", "=", report.id), ("state", "=", "pending"),
+                    ("sent_at", "=", False), ("pdf_attachment_id", "!=", False),
+                ]))
+
+    def action_resume_signature_email(self):
+        self.ensure_one()
+        self.check_access("write")
+        if not self.env.user.has_group("nolte_stundenbericht.group_stundenbericht_user"):
+            raise AccessError(_("Keine Berechtigung für Unterschriftsanfragen."))
+        with self.env.cr.savepoint():
+            report = self.sudo()
+            report._lock_customer_confirmation()
+            record = self.env["nolte.service.signature.request"].sudo().search([
+                ("report_id", "=", report.id), ("state", "=", "pending"),
+            ], limit=1)
+            if report.state != "awaiting_signature" or not record or record.sent_at:
+                raise UserError(_("Es gibt keine unversendete Unterschriftsanfrage zum Fortsetzen."))
+            record._lock()
+            if not record.pdf_attachment_id or record.snapshot_hash != report.customer_snapshot_hash:
+                raise UserError(_("Die vorbereitete Berichtsfassung ist unvollständig. Bitte die Anfrage widerrufen und neu vorbereiten."))
+            drafts = self.env["mail.compose.message"].search([
+                ("nolte_signature_request_id", "=", record.id), ("create_uid", "=", self.env.uid),
+                ("model", "=", self._name), ("composition_mode", "=", "comment"),
+            ], order="id desc", limit=10)
+            for draft in drafts:
+                tokens = re.findall(r"/nolte_stundenbericht/sign/([A-Za-z0-9_-]{43})(?![A-Za-z0-9_-])", str(draft.body))
+                if draft._evaluate_res_ids() == self.ids and any(hashlib.sha256(token.encode()).hexdigest() == record.token_hash for token in tokens):
+                    return {"type": "ir.actions.act_window", "name": _("E-Mail fortsetzen"),
+                            "res_model": "mail.compose.message", "res_id": draft.id,
+                            "view_mode": "form", "target": "new"}
+            # An abandoned composer may already have been removed by Odoo.
+            # Renew only the unsent link; retain the frozen PDF and snapshot.
+            token = secrets.token_urlsafe(32)
+            record.write({"token_hash": hashlib.sha256(token.encode()).hexdigest(),
+                          "expires_at": fields.Datetime.now() + timedelta(days=14)})
+            return self._signature_email_action(record, token)
 
     def action_revoke_online_signature(self):
         self.check_access("write")
@@ -337,6 +389,31 @@ class SignatureMailComposer(models.TransientModel):
     _inherit = "mail.compose.message"
 
     nolte_signature_request_id = fields.Many2one("nolte.service.signature.request", readonly=True)
+    nolte_extra_recipient_emails = fields.Char(string="Weitere E-Mail-Empfänger", copy=False)
+
+    def _prepare_extra_report_recipients(self):
+        self.ensure_one()
+        if not self.nolte_extra_recipient_emails:
+            return
+        if self.model != "nolte.service.report" or self.composition_mode != "comment":
+            raise UserError(_("Zusätzliche Berichtsempfänger sind nur bei einer Stundenbericht-E-Mail zulässig."))
+        ids = self._evaluate_res_ids()
+        report = self.env["nolte.service.report"].browse(ids).exists()
+        if len(ids) != 1 or len(report) != 1:
+            raise UserError(_("Bitte genau einen Stundenbericht auswählen."))
+        report.check_access("write")
+        if not self.env.user.has_group("nolte_stundenbericht.group_stundenbericht_user"):
+            raise AccessError(_("Keine Berechtigung für Stundenbericht-E-Mails."))
+        raw = self.nolte_extra_recipient_emails.strip()
+        addresses = getaddresses([raw.replace(";", ",")])
+        normalized = [email_normalize(address) for _name, address in addresses]
+        if len(raw) > 2000 or "\n" in raw or "\r" in raw or not normalized or len(normalized) > 20 or not all(normalized):
+            raise UserError(_("Bitte gültige E-Mail-Adressen eingeben, getrennt durch Komma oder Semikolon."))
+        partners = self.env["res.partner"].sudo()
+        for address in dict.fromkeys(normalized):
+            partners |= partners.find_or_create(address, assert_valid_email=True)
+        self.write({"partner_ids": [(4, partner.id) for partner in partners]})
+
 
     def action_send_mail(self):
         self.ensure_one()
@@ -372,6 +449,8 @@ class SignatureMailComposer(models.TransientModel):
         return record, ",".join(dict.fromkeys(customers)) or record.customer_email
 
     def _action_send_mail(self, auto_commit=False):
+        for wizard in self:
+            wizard._prepare_extra_report_recipients()
         requests = [wizard._prepare_signature_dispatch() for wizard in self if wizard.nolte_signature_request_id]
         result = super()._action_send_mail(auto_commit=auto_commit)
         for record, customer_email in requests:

@@ -3,7 +3,13 @@
         <field name="name">mail.compose.signature.request</field>
         <field name="model">mail.compose.message</field>
         <field name="inherit_id" ref="mail.email_compose_message_wizard_form"/>
-        <field name="arch" type="xml"><xpath expr="//form" position="inside"><field name="nolte_signature_request_id" invisible="1"/></xpath></field>
+        <field name="arch" type="xml">
+            <xpath expr="//form" position="inside"><field name="nolte_signature_request_id" invisible="1"/></xpath>
+            <xpath expr="//field[@name='subject']" position="before">
+                <field name="nolte_extra_recipient_emails" invisible="model != 'nolte.service.report'" placeholder="Neue Adresse eingeben; mehrere mit Komma oder Semikolon trennen"/>
+                <div class="text-muted" invisible="model != 'nolte.service.report'">Hier können Sie weitere Empfänger ergänzen, auch wenn sie noch nicht als Kontakt gespeichert sind.</div>
+            </xpath>
+        </field>
     </record>
     <record id="view_signature_settings" model="ir.ui.view">
         <field name="name">res.config.settings.stundenbericht</field>

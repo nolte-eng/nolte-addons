@@ -15,11 +15,16 @@ document.addEventListener("DOMContentLoaded", () => {
         const remote = report && !["draft", "returned"].includes(report.state);
         localSignature.classList.toggle("d-none", Boolean(remote));
         pending.classList.toggle("d-none", !remote);
-        pending.textContent = report?.state === "awaiting_signature"
+        pending.textContent = report?.canResumeSignatureEmail
+            ? "Die E-Mail wurde noch nicht versendet. Mit ‚E-Mail fortsetzen‘ können Sie sie erneut öffnen und Empfänger ergänzen. Die vorbereitete Berichtsfassung bleibt erhalten."
+            : report?.state === "awaiting_signature"
             ? "Kundenbestätigung ausstehend. Bitte die vorbereitete E-Mail senden. Die Fassung ist gesperrt; für Änderungen oder eine neue Anfrage die alte Anfrage im Backend widerrufen."
             : "Die Kundenbestätigung wurde gespeichert. Den aktuellen Bericht kannst du im Backend öffnen.";
         manage.classList.toggle("d-none", !remote);
-        if (remote) manage.href = report.signatureManageUrl;
+        if (remote) {
+            manage.href = report.resumeSignatureUrl || report.signatureManageUrl;
+            manage.textContent = report.canResumeSignatureEmail ? "E-Mail fortsetzen" : "Unterschriftsanfrage öffnen";
+        }
     };
     link.addEventListener("click", () => { requestedUuid = window.nolteStundenbericht?.getCurrentReport?.()?.mobileUuid; });
     window.addEventListener("focus", async () => {

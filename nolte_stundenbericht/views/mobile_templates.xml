@@ -273,16 +273,16 @@
       </main>
         <script type="module" src="/nolte_stundenbericht/static/src/js/uuid.js?v=2"/>
         <script type="module" src="/nolte_stundenbericht/static/src/js/day_copy.js?v=1"/>
-        <script type="module" src="/nolte_stundenbericht/static/src/js/mobile.js?v=78"/>
+        <script type="module" src="/nolte_stundenbericht/static/src/js/mobile.js?v=79"/>
         <script type="module" src="/nolte_stundenbericht/static/src/js/company_search.js?v=1"/>
         <script type="module" src="/nolte_stundenbericht/static/src/js/flat_rates.js?v=2"/>
         <script type="module" src="/nolte_stundenbericht/static/src/js/return_trip.js?v=5"/>
         <script type="module" src="/nolte_stundenbericht/static/src/js/materials.js?v=6"/>
         <script type="module" src="/nolte_stundenbericht/static/src/js/checklist.js?v=7"/>
         <script type="module" src="/nolte_stundenbericht/static/src/js/photos.js?v=6"/>
-        <script type="module" src="/nolte_stundenbericht/static/src/js/recent_reports.js?v=5"/>
+        <script type="module" src="/nolte_stundenbericht/static/src/js/recent_reports.js?v=6"/>
         <script type="module" src="/nolte_stundenbericht/static/src/js/confirmation_preview.js?v=4"/>
-        <script src="/nolte_stundenbericht/static/src/js/request_online_signature.js?v=2" defer="defer"/>
+        <script src="/nolte_stundenbericht/static/src/js/request_online_signature.js?v=3" defer="defer"/>
         <script type="module" src="/nolte_stundenbericht/static/src/js/pdf_preview.js?v=2"/>
         <script type="module" src="/nolte_stundenbericht/static/src/js/local_drafts.js?v=2"/>
         <script type="module" src="/nolte_stundenbericht/static/src/js/view_navigation.js?v=2"/>

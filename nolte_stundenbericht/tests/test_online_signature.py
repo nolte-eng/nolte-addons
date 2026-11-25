@@ -301,3 +301,85 @@ class TestOnlineSignature(TransactionCase):
         self.assertEqual(task.stage_id, stage)
         with self.assertRaises(AccessError), self.cr.savepoint():
             task.with_user(self.technician).write({"name": "Still forbidden"})
+
+    def _prepare_unsent_email_for_worker(self):
+        self.env.company.email = 'service@additional.example.invalid'
+        report = self.env['nolte.service.report'].create({
+            'owner_user_id': self.technician.id,
+            'manual_contact_email': 'customer@additional.example.invalid',
+        })
+        renderer = self.env['ir.actions.report']
+        with patch.object(type(renderer), '_render_qweb_pdf', return_value=(b'%PDF-1.4 frozen-email', 'pdf')), \
+             patch.object(type(renderer), '_render_qweb_html', return_value=(b'<html>Frozen email</html>', 'html')):
+            action = report.with_user(self.technician).action_request_online_signature()
+        request = self.env['nolte.service.signature.request'].search([('report_id', '=', report.id)])
+        composer = self.env['mail.compose.message'].with_user(self.technician).with_context(action['context']).create({})
+        return report, request, composer
+
+    def test_new_email_recipients_work_without_contact_creation_rights(self):
+        report, request, composer = self._prepare_unsent_email_for_worker()
+        self.env['ir.rule'].create({
+            'name': 'Regression: no contact creation for workers',
+            'model_id': self.env['ir.model']._get_id('res.partner'),
+            'domain_force': "[('id', '=', 0)]",
+            'perm_create': True, 'perm_read': False, 'perm_write': False, 'perm_unlink': False,
+        })
+        with self.assertRaises(AccessError), self.cr.savepoint():
+            self.env['res.partner'].with_user(self.technician).create({'name': 'Forbidden contact'})
+        snapshot, attachment = report.customer_snapshot_payload, request.pdf_attachment_id
+        composer.nolte_extra_recipient_emails = 'new.one@additional.example.invalid; New Two <new.two@additional.example.invalid>, new.one@additional.example.invalid'
+        with patch.object(type(self.env['mail.mail']), 'send', return_value=True):
+            composer.action_send_mail()
+        expected = {'customer@additional.example.invalid', 'service@additional.example.invalid',
+                    'new.one@additional.example.invalid', 'new.two@additional.example.invalid'}
+        self.assertEqual(set(composer.partner_ids.mapped('email')), expected)
+        self.assertEqual(set(request.customer_email.split(',')), expected - {'service@additional.example.invalid'})
+        self.assertTrue(request.sent_at)
+        self.assertEqual(report.customer_snapshot_payload, snapshot)
+        self.assertEqual(request.pdf_attachment_id, attachment)
+        self.assertEqual(attachment.raw, b'%PDF-1.4 frozen-email')
+        report.invalidate_recordset(['can_resume_signature_email'])
+        self.assertFalse(report.with_user(self.technician).can_resume_signature_email)
+        with self.assertRaises(UserError):
+            report.with_user(self.technician).action_resume_signature_email()
+
+    def test_abandoned_email_can_resume_without_unlocking_or_rebuilding_report(self):
+        report, request, composer = self._prepare_unsent_email_for_worker()
+        snapshot, attachment, old_hash = report.customer_snapshot_payload, request.pdf_attachment_id, request.token_hash
+        composer.write({'subject': 'Keep my subject', 'nolte_extra_recipient_emails': 'saved@additional.example.invalid'})
+        reopened = report.with_user(self.technician).action_resume_signature_email()
+        self.assertEqual(reopened['res_id'], composer.id)
+        self.assertEqual(composer.subject, 'Keep my subject')
+        self.assertEqual(composer.nolte_extra_recipient_emails, 'saved@additional.example.invalid')
+        self.assertEqual(request.token_hash, old_hash)
+        composer.sudo().unlink()  # Odoo's transient cleanup runs with elevated rights.
+        self.assertTrue(report.with_user(self.technician).can_resume_signature_email)
+        action = report.with_user(self.technician).action_resume_signature_email()
+        self.assertEqual(report.state, 'awaiting_signature')
+        self.assertEqual(report.customer_snapshot_payload, snapshot)
+        self.assertEqual(request.pdf_attachment_id, attachment)
+        self.assertNotEqual(request.token_hash, old_hash)
+        self.assertEqual(self.env['nolte.service.signature.request'].search_count([('report_id', '=', report.id)]), 1)
+        resumed = self.env['mail.compose.message'].with_user(self.technician).with_context(action['context']).create({})
+        resumed.nolte_extra_recipient_emails = 'later@additional.example.invalid'
+        with self.assertRaises(UserError), self.cr.savepoint():
+            report.with_user(self.technician).write({'work_description': 'Alter frozen work'})
+        with patch.object(type(self.env['mail.mail']), 'send', return_value=True):
+            resumed.action_send_mail()
+        self.assertTrue(request.sent_at)
+        self.assertIn('later@additional.example.invalid', request.customer_email)
+
+    def test_extra_recipient_validation_and_report_access_are_enforced(self):
+        report, request, composer = self._prepare_unsent_email_for_worker()
+        composer.nolte_extra_recipient_emails = 'valid@additional.example.invalid; not-an-email'
+        with self.assertRaises(UserError), self.cr.savepoint():
+            composer._prepare_extra_report_recipients()
+        self.assertFalse(request.sent_at)
+        self.assertFalse(self.env['res.partner'].search_count([('email', '=', 'valid@additional.example.invalid')]))
+        other = self.env['nolte.service.report'].create({'owner_user_id': self.env.ref('base.user_admin').id})
+        composer.write({'res_ids': str(other.ids), 'nolte_extra_recipient_emails': 'forged@additional.example.invalid'})
+        with self.assertRaises(AccessError), self.cr.savepoint():
+            composer._prepare_extra_report_recipients()
+        with self.assertRaises(AccessError), self.cr.savepoint():
+            other.with_user(self.technician).action_resume_signature_email()
+        self.assertFalse(self.env['res.partner'].search_count([('email', '=', 'forged@additional.example.invalid')]))

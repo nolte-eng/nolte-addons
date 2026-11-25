@@ -175,6 +175,8 @@ class NolteStundenberichtApiV1(http.Controller):
             "serverRevision": report.server_revision,
             "state": report.state,
             "requestSignatureUrl": "/odoo/action-%s?active_id=%s" % (request.env.ref("nolte_stundenbericht.action_nolte_service_request_signature").id, report.id),
+            "resumeSignatureUrl": "/odoo/action-%s?active_id=%s" % (request.env.ref("nolte_stundenbericht.action_nolte_service_resume_signature_email").id, report.id) if report.can_resume_signature_email else False,
+            "canResumeSignatureEmail": report.can_resume_signature_email,
             "signatureManageUrl": "/odoo/action-%s/%s" % (request.env.ref("nolte_stundenbericht.action_nolte_service_report").id, report.id),
             "serviceDate": fields.Date.to_string(report.service_date),
             "taskId": report.task_id.id or False,
@@ -390,8 +392,9 @@ class NolteStundenberichtApiV1(http.Controller):
             "customer": report.partner_id.display_name or report.manual_customer_name or report.task_id.display_name or "–",
             "state": dict(report._fields["state"].selection).get(report.state, report.state),
             "canLoadData": report.state in ("draft", "returned"),
+            "canResumeSignatureEmail": report.can_resume_signature_email,
             "canArchive": report.state not in ("draft", "returned", "awaiting_signature"),
-            "signatureManageUrl": "/odoo/action-%s/%s" % (request.env.ref("nolte_stundenbericht.action_nolte_service_report").id, report.id) if report.state == "awaiting_signature" else False,
+            "signatureManageUrl": ("/odoo/action-%s?active_id=%s" % (request.env.ref("nolte_stundenbericht.action_nolte_service_resume_signature_email").id, report.id) if report.can_resume_signature_email else "/odoo/action-%s/%s" % (request.env.ref("nolte_stundenbericht.action_nolte_service_report").id, report.id)) if report.state == "awaiting_signature" else False,
             "url": "/report/pdf/nolte_stundenbericht.action_report_customer_service_report/%s" % report.id,
         } for report in reports]
 

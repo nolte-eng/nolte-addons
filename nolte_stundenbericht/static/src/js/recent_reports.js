@@ -20,7 +20,7 @@ document.addEventListener("DOMContentLoaded", async () => {
             const details = document.createElement("span"); details.className = "text-muted text-end"; details.textContent = `${report.number} · ${report.state}`;
             if (report.signatureManageUrl) {
                 const manage = document.createElement("a"); manage.className = "btn btn-sm btn-outline-primary";
-                manage.href = report.signatureManageUrl; manage.target = "_blank"; manage.rel = "noopener"; manage.textContent = "Unterschriftsanfrage";
+                manage.href = report.signatureManageUrl; manage.target = "_blank"; manage.rel = "noopener"; manage.textContent = report.canResumeSignatureEmail ? "E-Mail fortsetzen" : "Unterschriftsanfrage";
                 actions.append(manage);
             }
             if (report.canLoadData) {
