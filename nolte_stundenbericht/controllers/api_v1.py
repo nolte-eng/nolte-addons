@@ -199,8 +199,12 @@ class NolteStundenberichtApiV1(http.Controller):
             "machineNumber": report.machine_number or "",
             "machineType": report.machine_type or "",
             "overnightCount": sum(report.employee_assignment_ids.mapped("overnight_count")) or sum(report.member_ids.mapped("overnight_count")) or report.overnight_count,
+            "partnerId": report.partner_id.id or False,
+            "publicNote": report.public_note or "",
             "workDescription": report.work_description or "",
             "workResult": report.work_result or "",
+            "attendanceSyncState": report.attendance_sync_state,
+            "attendanceSyncMessage": report.attendance_sync_message or "",
             "expenseSyncState": report.spesen_sync_state,
             "expenseSyncMessage": report.spesen_sync_message or "",
             "customerPdfUrl": "/web/content/%s?download=false" % report.customer_pdf_attachment_id.id if report.customer_pdf_attachment_id else False,
@@ -857,9 +861,20 @@ class NolteStundenberichtApiV1(http.Controller):
         if report.state not in ("customer_confirmed", "internally_amended"):
             raise UserError(request.env._("Interne Nachträge sind erst nach der Kundenbestätigung zulässig."))
         employee = self._employee_for_request(payload.get("employeeId"))
-        member = report.member_ids.filtered(lambda item: item.employee_id == employee)[:1]
-        if not member and employee not in report.employee_assignment_ids.employee_id:
+        employee_members = report.member_ids.filtered(lambda item: item.employee_id == employee)
+        if not employee_members and employee not in report.employee_assignment_ids.employee_id:
             raise AccessError(request.env._("Dieser Mitarbeiter gehört nicht zum Einsatzbericht."))
+        service_date = fields.Date.to_date(payload.get("serviceDate")) if payload.get("serviceDate") else False
+        if not service_date:
+            if len(employee_members) != 1:
+                raise UserError(request.env._("Bitte den Einsatztag für die Rückfahrt auswählen."))
+            service_date = employee_members.service_date
+        member = employee_members.filtered(lambda item: item.service_date == service_date)
+        if len(member) != 1:
+            raise UserError(request.env._("Die Rückfahrt muss einem vorhandenen Einsatztag des Mitarbeiters zugeordnet werden."))
+        # Access was checked above. Elevation is limited to internal return trips;
+        # the frozen customer segments cannot be changed by this endpoint.
+        member = member.sudo()
         segments = payload.get("segments") or []
         if not isinstance(segments, list):
             raise UserError(request.env._("Die Rückfahrtsegmente müssen als Liste übermittelt werden."))
@@ -895,7 +910,7 @@ class NolteStundenberichtApiV1(http.Controller):
             if segment_uuid in existing:
                 existing[segment_uuid].write(values)
             else:
-                request.env["nolte.service.report.segment"].create({"member_id": member.id, "segment_uuid": segment_uuid, **values})
+                member.env["nolte.service.report.segment"].create({"member_id": member.id, "segment_uuid": segment_uuid, **values})
         member.segment_ids.filtered(
             lambda item: item.segment_type == "return_travel"
             and item.internal_only
@@ -907,6 +922,7 @@ class NolteStundenberichtApiV1(http.Controller):
             values["internal_note"] = internal_note
         report.write(values)
         report.message_post(body=request.env._("Interner Rückfahrtnachtrag erfasst."))
+        report.action_sync_after_customer_confirmation()
         return self._serialize(report)
 
     @http.route("/nolte_stundenbericht/api/v1/reports/sync-expenses", type="jsonrpc", auth="user", methods=["POST"])

@@ -121,6 +121,11 @@ class ServiceReport(models.Model):
         if any(report.state == "awaiting_signature" for report in self):
             raise UserError(_("Die Kundenfassung ist für die Online-Unterschrift festgeschrieben. Bitte zuerst die Unterschriftsanfrage widerrufen, bevor Sie Berichtsdaten ändern."))
 
+    def _check_customer_data_editable(self):
+        self._check_signature_pending()
+        if not self.env.su and any(report.state not in ("draft", "returned") for report in self):
+            raise UserError(_("Die Kundenfassung wurde bereits bestätigt. Bitte den Bericht im Büro zur Korrektur zurücksetzen und anschließend erneut bestätigen lassen."))
+
     def write(self, values):
         if not self.env.su:
             if "correction_pending" in values and any(report.correction_pending != bool(values["correction_pending"]) for report in self):
@@ -130,8 +135,17 @@ class ServiceReport(models.Model):
             if values.get("state") in ("customer_confirmed", "internally_amended", "under_review", "ready_to_bill", "billed") and any(self.mapped("correction_pending")):
                 raise UserError(_("Die korrigierte Fassung muss zuerst erneut vom Kunden bestätigt werden."))
         protected = {"service_date", "partner_id", "company_id", "task_id", "owner_user_id", "manual_customer_name", "manual_customer_street", "manual_customer_zip", "manual_customer_city", "manual_contact_name", "manual_contact_phone", "manual_contact_email", "service_location", "service_location_name", "service_location_contact_name", "service_location_contact_phone", "machine_number", "machine_type", "overnight_count", "public_note", "work_description", "work_result", "member_ids", "employee_assignment_ids", "material_ids", "checklist_ids", "photo_ids"}
+        # Delivery addresses remain editable; they do not change signed content.
+        protected.discard("manual_contact_email")
+        protected.update({"name", "flat_rate_line_ids", "country_rate_key", "bmf_rate_id"})
         if protected.intersection(values):
-            self._check_signature_pending()
+            self._check_customer_data_editable()
+        if not self.env.su and values.get("state") in ("draft", "returned", "awaiting_signature") and any(report.state not in ("draft", "returned") for report in self):
+            raise UserError(_("Bitte den Bericht über ‚Zur Korrektur zurücksetzen‘ zurückgeben."))
+        if not self.env.su and {"customer_snapshot_payload", "customer_snapshot_hash", "customer_signature", "customer_pdf_attachment_id", "customer_signed_at", "customer_signer_name"}.intersection(values):
+            self._check_customer_data_editable()
+        if not self.env.su and "returned_signed_pdf" in values and any(report.state not in ("draft", "returned", "awaiting_signature") for report in self):
+            self._check_customer_data_editable()
         # Only dedicated server methods may change a pending confirmation or
         # its frozen evidence; a normal RPC write must not bypass revocation.
         if not self.env.su and {"state", "customer_snapshot_payload", "customer_snapshot_hash", "customer_signature", "customer_pdf_attachment_id", "customer_signed_at", "customer_signer_name"}.intersection(values):
@@ -357,7 +371,7 @@ class ServiceReport(models.Model):
         else:
             pdf = uploaded_pdf
         attachment = self.env["ir.attachment"].sudo().create({"name": "Kunden-Stundenbericht_%s.pdf" % self.name.replace("/", "-"), "raw": pdf, "mimetype": "application/pdf", "res_model": self._name, "res_id": self.id})
-        self.customer_pdf_attachment_id = attachment
+        self.sudo().customer_pdf_attachment_id = attachment
         self.message_post(body=_("Kundenfassung bestätigt von %s.") % signer_name)
         if self.task_id:
             # The authorized report confirmation also advances its linked
@@ -396,7 +410,7 @@ class PendingSignatureChild(models.AbstractModel):
                 reports |= self.env["nolte.service.report.member"].browse(parent_id).report_id
             else:
                 reports |= self.env["nolte.service.report"].browse(parent_id)
-        reports._check_signature_pending()
+        reports._check_customer_data_editable()
         return super().create(vals_list)
 
     def write(self, values):
@@ -407,18 +421,22 @@ class PendingSignatureChild(models.AbstractModel):
                     or "report_id" in values and values["report_id"] != member.report_id.id)
                 if changed and (member.work_report_line_id or member.expense_report_line_id or member.attendance_ids):
                     raise UserError(_("Bereits übertragene Einsatztage dürfen nicht verschoben werden. Bitte den verknüpften Spesen- und Anwesenheitstag zuerst im Büro prüfen."))
-        self.mapped("report_id")._check_signature_pending()
+        derived = {"billing_state", "billing_preview", "billing_approved", "billing_sale_line_ids", "work_report_line_id", "expense_report_line_id", "attendance_ids"} if self._name == "nolte.service.report.member" else {"sale_line_id"} if self._name == "nolte.service.report.flat.rate" else set()
+        if set(values) - derived:
+            self.mapped("report_id")._check_customer_data_editable()
+        else:
+            self.mapped("report_id")._check_signature_pending()
         if values.get("report_id"):
-            self.env["nolte.service.report"].browse(values["report_id"])._check_signature_pending()
+            self.env["nolte.service.report"].browse(values["report_id"])._check_customer_data_editable()
         if self._name == "nolte.service.report.segment" and values.get("member_id"):
-            self.env["nolte.service.report.member"].browse(values["member_id"]).report_id._check_signature_pending()
+            self.env["nolte.service.report.member"].browse(values["member_id"]).report_id._check_customer_data_editable()
         return super().write(values)
 
     def unlink(self):
         if self._name == "nolte.service.report.member" and self.sudo().filtered(lambda member: member.report_id.correction_pending
                 and (member.work_report_line_id or member.expense_report_line_id or member.attendance_ids)):
             raise UserError(_("Bereits übertragene Einsatztage dürfen nicht gelöscht werden. Bitte die Verknüpfungen zuerst im Büro prüfen."))
-        self.mapped("report_id")._check_signature_pending()
+        self.mapped("report_id")._check_customer_data_editable()
         return super().unlink()
 
 
@@ -452,8 +470,8 @@ class GuardPhotoAttachment(models.Model):
 
     def _check_pending_report_photo(self):
         if self.ids:
-            reports = self.env["nolte.service.report"].sudo().search([("state", "=", "awaiting_signature"), ("photo_ids", "in", self.ids)])
-            reports._check_signature_pending()
+            reports = self.env["nolte.service.report"].sudo().search([("state", "not in", ("draft", "returned")), ("photo_ids", "in", self.ids)])
+            reports.with_env(self.env)._check_customer_data_editable()
 
     def write(self, values):
         if {"datas", "raw", "db_datas", "store_fname", "name", "res_model", "res_id"}.intersection(values):

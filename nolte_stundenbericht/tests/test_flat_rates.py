@@ -176,11 +176,12 @@ class TestFlatRates(TransactionCase):
         order.action_unlock()
         self.report.write({'sale_order_id': order.id, 'member_ids': [Command.create({
             'employee_id': employee.id, 'service_date': self.report.service_date,
+            'segment_ids': [Command.create({'segment_type': 'work', 'start_time': '08:00', 'end_time': '10:00'})],
             'billing_state': 'preview', 'billing_preview': {'work': {'normal': 2}, 'allowance_days': 0}})]})
         self.report._sync_flat_rates([self.rate.id])
         self.report.state = 'under_review'
         self.assertEqual(self.report.action_open_billing_approval_wizard()['res_model'], 'nolte.service.report.billing.wizard')
-        self.report.action_approve_billing()
+        self.report.action_approve_billing({str(self.report.member_ids.id): {'allowance_days': 0}})
         self.assertEqual(order.state, 'sale')
         self.assertFalse(order.locked)
         self.assertEqual(original.read(['name', 'product_id', 'product_uom_qty', 'price_unit', 'tax_ids', 'discount']), original_values)

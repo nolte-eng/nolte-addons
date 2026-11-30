@@ -71,6 +71,7 @@ class NolteBillingApprovalWizard(models.TransientModel):
     def _approve_combined(self):
         reports = self.report_ids
         reports.check_access("write")
+        reports._check_billing_day_scope()
         reports.flush_recordset()
         self.env.cr.execute(
             "SELECT id FROM nolte_service_report WHERE id IN %s ORDER BY id FOR UPDATE",
@@ -81,7 +82,7 @@ class NolteBillingApprovalWizard(models.TransientModel):
         previews = reports._combined_billing_previews()
         if previews != self.combined_preview:
             raise UserError(_("Die Abrechnungsdaten wurden geändert. Bitte die gemeinsame Vorschau erneut öffnen."))
-        members = reports.member_ids
+        members = reports._billing_time_members()
         if sorted(self.line_ids.member_id.ids) != sorted(members.ids) or len(self.line_ids) != len(members):
             raise UserError(_("Die Vorschau enthält unvollständige oder ungültige Freigabezeilen."))
         allowances = set()

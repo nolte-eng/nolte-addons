@@ -61,6 +61,7 @@ class TestExpenseCountry(TransactionCase):
         report.owner_user_id = tech
         own = report.with_user(tech)
         self.assertIn('Testland', own.bmf_rate_id.display_name)
+        report.state = 'draft'
         own.bmf_rate_id = self.rates.filtered(lambda rate: rate.rate_key == 'TEST_FOREIGN:CITY')
         self.assertEqual(own.country_rate_key, 'TEST_FOREIGN:CITY')
         with self.assertRaises(AccessError):
@@ -353,7 +354,9 @@ class TestExpenseCountry(TransactionCase):
         self.assertTrue(empty.exists())
         assignment.unlink()
         empty.overnight_count = 3
-        report.action_compute_billing_preview()
+        with self.assertRaises(UserError), self.cr.savepoint():
+            report.action_compute_billing_preview()
+        (report | second).action_compute_billing_preview()
         self.assertEqual(active.billing_preview["overnights"], 3)
         previews = (report | second)._combined_billing_previews()
         self.assertEqual(previews[str(active.id)]["overnights"], 3)
@@ -415,7 +418,11 @@ class TestExpenseCountry(TransactionCase):
         self.assertEqual(member.expense_report_line_id, expense)
         self.assertEqual(len(expense.report_id.line_ids.filtered(lambda line: line.date == self.day)), 1)
         self.assertEqual(len(member.attendance_ids), 1)
-        second.action_compute_billing_preview()
+        with self.assertRaises(UserError), self.cr.savepoint():
+            second.action_compute_billing_preview()
+        # The correction barrier has cleared; remaining shared-day review is
+        # required independently of the corrected report.
+        self.assertFalse(any((report | second).mapped('correction_pending')))
 
     def test_review_correction_protects_locked_expense_month(self):
         from odoo.exceptions import UserError

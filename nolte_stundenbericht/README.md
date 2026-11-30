@@ -95,6 +95,23 @@ Kunde und Unternehmensadresse in die Odoo-Mailwarteschlange gestellt.
 Die Funktion ist eine einfache elektronische Kundenbestätigung; sie ist keine
 qualifizierte elektronische Signatur und benötigt kein Odoo Sign.
 
+## Gemeinsame Tagesprüfung und Korrekturen
+
+Mehrere Maschinenberichte desselben Mitarbeiters am selben Tag müssen vollständig
+zusammen geprüft werden. Die Freigabe öffnet für Berichte desselben Kunden die
+vorhandene gemeinsame Abrechnung; jeder Bericht behält seinen Verkaufsauftrag.
+Überstunden werden über den gesamten Tag berechnet, die Auslöse höchstens einmal.
+Fehlen Berichte in der Auswahl oder wurde ein anderer Bericht bereits übertragen,
+wird die Übergabe mit einem Prüfhinweis gestoppt. Verschiedene Kunden an einem
+Tag benötigen einen Abgleich im Büro.
+
+Bestätigte Kundeninhalte und Zeitsegmente sind für direkte Änderungen gesperrt.
+Für Änderungen ist die Rückgabe zur Korrektur mit erneuter Kundenbestätigung
+vorgesehen. Die Versandadresse und interne Notizen bleiben bearbeitbar.
+Interne Rückfahrten werden einem Mitarbeiter und einem vorhandenen Einsatztag
+zugeordnet. Beim Speichern werden Spesen und Anwesenheit erneut abgeglichen;
+Konflikte mit geschützten oder manuellen Daten werden weiterhin angezeigt.
+
 ## Prüfungen
 
 Die Transaktionstests `TestOnlineSignature` prüfen eingefrorene Inhalte,

@@ -1,6 +1,7 @@
 import base64
 import json
 import logging
+import math
 import unicodedata
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -668,6 +669,7 @@ class NolteServiceReport(models.Model):
 
     def action_sync_attendance(self):
         """Create technical attendance entries while protecting manual/kiosk data."""
+        self.check_access("write")
         Attendance = self.env["hr.attendance"].sudo()
         valid_states = ("customer_confirmed", "internally_amended", "under_review", "ready_to_bill", "billed")
         for original_report in self:
@@ -766,6 +768,7 @@ class NolteServiceReport(models.Model):
         ``action_distribute`` flow, so that neither manual data nor CSV data
         can be silently replaced.
         """
+        self.check_access("write")
         for original_report in self:
             report = original_report.sudo()
             if report.state not in ("customer_confirmed", "internally_amended", "under_review"):
@@ -824,7 +827,7 @@ class NolteServiceReport(models.Model):
 
             customer = report.partner_id.display_name or report.task_id.display_name or report.name
             daily_work_reports = {}
-            work_reports = self.env["nolte.work.report"]
+            work_reports = report.env["nolte.work.report"]
             for group in day_groups.values():
                 employee = group["employee"]
                 service_date = group["service_date"]
@@ -926,10 +929,34 @@ class NolteServiceReport(models.Model):
             members |= recorded | report.member_ids.filtered(lambda item: item.employee_id not in employees)
         return members
 
+    def _check_billing_day_scope(self):
+        """Serialize employee-day billing and require a complete day selection."""
+        members = self.sudo()._billing_time_members()
+        employee_ids = sorted(set(members.employee_id.ids))
+        if employee_ids:
+            self.env.cr.execute("SELECT id FROM hr_employee WHERE id IN %s ORDER BY id FOR UPDATE", [tuple(employee_ids)])
+        for member in members:
+            others = self.env["nolte.service.report.member"].sudo().search([
+                ("employee_id", "=", member.employee_id.id), ("service_date", "=", member.service_date),
+                ("report_id.company_id", "=", member.report_id.company_id.id),
+                ("report_id", "not in", self.ids), ("segment_ids", "!=", False),
+            ])
+            if others:
+                raise UserError(_("Für %(employee)s gibt es am %(day)s weitere Berichte. Bitte alle Berichte dieses Tages gemeinsam prüfen und über ‚Maschinenberichte gemeinsam abrechnen‘ freigeben. Bereits übertragene Berichte oder verschiedene Kunden müssen zuerst im Büro abgeglichen werden.") % {
+                    "employee": member.employee_id.name, "day": member.service_date.strftime("%d.%m.%Y"),
+                })
+
     def action_compute_billing_preview(self):
         """Calculate billable quantities without creating sales-order lines."""
+        self.check_access("write")
         from odoo.addons.nolte_overtime_billing.services.time_allocation import allocate_with_pauses
 
+        self._check_billing_day_scope()
+        if len(self) > 1:
+            previews = self._combined_billing_previews()
+            for member in self.sudo().member_ids:
+                member.write({"billing_preview": previews[str(member.id)], "billing_state": "preview"})
+            return True
         for original_report in self:
             report = original_report.sudo()
             if report.state not in ("customer_confirmed", "internally_amended", "under_review", "ready_to_bill"):
@@ -1120,7 +1147,30 @@ class NolteServiceReport(models.Model):
         self.check_access("write")
         if not self.env.su and not self.env.user.has_group("nolte_stundenbericht.group_stundenbericht_approver"):
             raise AccessError(_("Nur Stundenbericht-Prüfer dürfen die Abrechnung an Verkauf übergeben."))
+        pending = self.filtered(lambda report: report.state != "ready_to_bill")
+        if pending:
+            pending._check_billing_day_scope()
+            pending.flush_recordset()
+            self.env.cr.execute("SELECT id FROM nolte_service_report WHERE id IN %s ORDER BY id FOR UPDATE", [tuple(sorted(pending.ids))])
+            pending.invalidate_recordset()
+            if len(pending) == 1:
+                pending.action_compute_billing_preview()
+            if len(pending) > 1:
+                pending._check_combined_billing_reports()
+                previews = pending._combined_billing_previews()
+                for member in pending.sudo().member_ids:
+                    member.write({"billing_preview": previews[str(member.id)], "billing_state": "preview"})
         approved_quantities = approved_quantities or {}
+        allowances = {}
+        for member in pending.sudo()._billing_time_members():
+            overrides = approved_quantities.get(str(member.id), approved_quantities.get(member.id))
+            if overrides is None:
+                overrides = approved_quantities.get(str(member.employee_id.id), approved_quantities.get(member.employee_id.id, {}))
+            quantity = float(overrides.get("allowance_days", (member.billing_preview or {}).get("allowance_days", 0)))
+            key = (member.employee_id.id, member.service_date)
+            allowances[key] = allowances.get(key, 0) + quantity
+            if not math.isfinite(quantity) or quantity not in (0, 1) or allowances[key] > 1:
+                raise UserError(_("Pro Mitarbeiter und Tag darf die Auslöse höchstens einmal freigegeben werden."))
         product_keys = {
             "work_normal": "nolte_overtime_billing.product_work_id",
             "work_ot30": "nolte_overtime_billing.product_work_ot30_id",
@@ -1201,7 +1251,8 @@ class NolteServiceReport(models.Model):
                     approved = {}
                     for key, calculated in source.items():
                         quantity = float(overrides[key]) if key in overrides else float(calculated)
-                        if quantity < 0 or quantity > float(calculated) + 1e-6:
+                        limit = 1.0 if key == "allowance_days" and len(pending) > 1 else float(calculated)
+                        if not math.isfinite(quantity) or quantity < 0 or quantity > limit + 1e-6:
                             raise UserError(_("Die freigegebene Menge für %s ist ungültig.") % labels[key])
                         approved[key] = quantity
                     employee_id = member.employee_id.id
@@ -1292,6 +1343,7 @@ class NolteServiceReport(models.Model):
     def _combined_billing_previews(self):
         from odoo.addons.nolte_overtime_billing.services.time_allocation import _subtract_pauses, allocate_timeline
 
+        self._check_billing_day_scope()
         previews = {}
         members = self._billing_time_members().sorted(lambda member: (member.service_date, member.report_id.id, member.id))
         for member in self.member_ids:
@@ -1367,6 +1419,17 @@ class NolteServiceReport(models.Model):
 
     def action_open_billing_approval_wizard(self):
         self.ensure_one()
+        self.check_access("write")
+        reports = self
+        for member in self._billing_time_members():
+            reports |= self.env["nolte.service.report.member"].sudo().search([
+                ("employee_id", "=", member.employee_id.id), ("service_date", "=", member.service_date),
+                ("report_id.company_id", "=", self.company_id.id),
+                ("report_id.partner_id.commercial_partner_id", "=", self.partner_id.commercial_partner_id.id),
+                ("segment_ids", "!=", False),
+            ]).report_id.with_env(self.env)
+        if len(reports) > 1:
+            return reports.action_open_combined_billing()
         if self.state != "under_review":
             raise UserError(_("Die Verkaufsübergabe ist nur nach der Büroprüfung möglich."))
         self._check_sale_order_transfer_target(allow_locked=True)
@@ -1390,6 +1453,7 @@ class NolteServiceReport(models.Model):
         expense-month conflict does not roll back the customer's signature.
         Conflicts remain visible and can be retried from the report backend.
         """
+        self.check_access("write")
         for report in self.sudo():
             try:
                 with self.env.cr.savepoint():

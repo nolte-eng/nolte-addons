@@ -788,9 +788,13 @@ document.addEventListener("DOMContentLoaded", () => {
     const loadServerReport = async data => {
         if (syncInProgress) return say("Bitte die laufende Übertragung abwarten.");
         await boot;
+        // Internal-amendment responses contain canonical members rather than
+        // the load endpoint's form-specific employee/day wrappers.
+        data = {...data, employeeId: data.employeeId || currentDraft?.employeeId || Number(activeEmployeeId), partnerId: data.partnerId ?? currentDraft?.partnerId};
+        data.employeeDays ||= (data.members || []).map(member => ({employeeId:member.employeeId, employeeName:member.employeeName, date:member.serviceDate, segments:member.segments || []}));
         const taskId = data.taskId ? String(data.taskId) : "";
         if (taskId) {
-            const task = data.taskDefaults || {};
+            const task = data.taskDefaults || assignmentsById.get(taskId) || {name:data.taskName};
             assignmentsById.set(taskId, task);
             let option = [...field("taskId").options].find(item => item.value === taskId);
             if (!option) {
@@ -846,11 +850,12 @@ document.addEventListener("DOMContentLoaded", () => {
         currentDraft.serverRevision = data.serverRevision;
         await saveDraftLocally(true);
         report = data;
+        window.dispatchEvent(new Event("nolte:report-updated"));
         syncCompleted = !["draft", "returned"].includes(data.state);
         if (syncCompleted) window.dispatchEvent(new Event("nolte:sync-complete"));
         say("Gespeicherte Berichtsdaten wurden geladen. Änderungen kannst du bearbeiten und erneut synchronisieren.");
     };
-    window.nolteStundenbericht = {drafts, loadDraft, loadServerReport, newReport, deleteDraft, ensureDraft, getCurrentDraftUuid: () => currentDraft?.mobileUuid || null, getCurrentReport: () => report};
+    window.nolteStundenbericht = {drafts, loadDraft, loadServerReport, newReport, deleteDraft, ensureDraft, getCurrentDraftUuid: () => currentDraft?.mobileUuid || null, getCurrentReport: () => report, getCurrentEmployeeId: () => currentDraft?.employeeId || Number(activeEmployeeId)};
     if (taskBackLink) taskBackLink.onclick = async event => {
         event.preventDefault();
         if (syncInProgress) return say("Bitte die laufende Übertragung abwarten.", true);
@@ -980,6 +985,7 @@ document.addEventListener("DOMContentLoaded", () => {
         if (!syncCompleted || syncInProgress || taskClaimInProgress || !report || !signer || !hasSignature) return say("Bericht bitte zuerst übertragen und Name sowie Unterschrift ergänzen.", true);
         try {
             report = await rpc("/nolte_stundenbericht/api/v1/reports/customer-confirm", {mobile_uuid: report.mobileUuid, signer_name: signer, signature: canvas.toDataURL("image/png"), expected_server_revision: report.serverRevision});
+            window.dispatchEvent(new Event("nolte:report-updated"));
             updateCustomerEmailPanel();
             confirmation.classList.add("d-none"); say("Kundenbestätigung gespeichert.");
         } catch (error) { say(`Kundenbestätigung fehlgeschlagen: ${error.message}`, true); }
