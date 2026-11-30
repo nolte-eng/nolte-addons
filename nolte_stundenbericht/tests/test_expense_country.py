@@ -370,3 +370,63 @@ class TestExpenseCountry(TransactionCase):
             report.action_compute_billing_preview()
         with self.assertRaisesRegex(UserError, "Missing times employee"), self.cr.savepoint():
             report._combined_billing_previews()
+
+    def _return_reviewer(self):
+        return self.env['res.users'].with_context(no_reset_password=True).create({
+            'name': 'Expense correction reviewer', 'login': 'expense_correction_reviewer',
+            'group_ids': [Command.set([self.env.ref('nolte_stundenbericht.group_stundenbericht_approver').id])],
+            'company_id': self.env.company.id, 'company_ids': [Command.set(self.env.company.ids)],
+        })
+
+    def test_review_correction_preserves_integrations_and_resyncs_after_confirmation(self):
+        from unittest.mock import patch
+        from odoo.exceptions import UserError
+        reviewer = self._return_reviewer()
+        report = self.report()
+        report.action_sync_spesenbericht()
+        report.action_sync_attendance()
+        member = report.member_ids
+        source, expense, attendances = member.work_report_line_id, member.expense_report_line_id, member.attendance_ids
+        report.state = 'under_review'
+        report.with_user(reviewer).action_return_for_correction()
+        self.assertEqual(member.work_report_line_id, source)
+        self.assertEqual(member.expense_report_line_id, expense)
+        self.assertEqual(member.attendance_ids, attendances)
+        self.assertEqual(source.end_time, '18:00')
+        with self.assertRaises(UserError), self.cr.savepoint():
+            member.write({'service_date': self.day.replace(day=8)})
+        with self.assertRaises(UserError), self.cr.savepoint():
+            member.unlink()
+        member.segment_ids.end_time = '19:00'
+        self.assertEqual(source.end_time, '18:00')
+        second = self.report()
+        with self.assertRaises(UserError), self.cr.savepoint():
+            second.action_compute_billing_preview()
+        with self.assertRaises(UserError), self.cr.savepoint():
+            second.action_sync_spesenbericht()
+        self.assertEqual(source.end_time, '18:00')
+        renderer = self.env['ir.actions.report']
+        with patch.object(type(renderer), '_render_qweb_pdf', return_value=(b'%PDF-1.4 corrected', 'pdf')):
+            report.with_user(reviewer)._finalize_customer_confirmation('Customer again', False)
+        self.assertFalse(report.correction_pending)
+        self.assertEqual(report.spesen_sync_state, 'synchronized')
+        self.assertEqual(member.work_report_line_id, source)
+        self.assertEqual(source.end_time, '19:00')
+        self.assertEqual(member.expense_report_line_id, expense)
+        self.assertEqual(len(expense.report_id.line_ids.filtered(lambda line: line.date == self.day)), 1)
+        self.assertEqual(len(member.attendance_ids), 1)
+        second.action_compute_billing_preview()
+
+    def test_review_correction_protects_locked_expense_month(self):
+        from odoo.exceptions import UserError
+        reviewer = self._return_reviewer()
+        report = self.report()
+        report.action_sync_spesenbericht()
+        month = report.member_ids.expense_report_line_id.report_id
+        month.state = 'submitted'
+        report.state = 'under_review'
+        with self.assertRaises(UserError), self.cr.savepoint():
+            report.with_user(reviewer).action_return_for_correction()
+        self.assertEqual(report.state, 'under_review')
+        self.assertFalse(report.correction_pending)
+        self.assertEqual(month.state, 'submitted')

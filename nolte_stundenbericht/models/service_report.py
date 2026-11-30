@@ -41,6 +41,7 @@ class NolteServiceReport(models.Model):
     manual_contact_email = fields.Char(string="Kunden-E-Mail für diesen Bericht")
     service_date = fields.Date(string="Einsatzdatum", required=True, default=fields.Date.context_today, index=True, tracking=True)
     planning_draft = fields.Boolean(string="Vorbereiteter Planungsentwurf", default=False, readonly=True, copy=False)
+    correction_pending = fields.Boolean(string="Erneute Kundenbestätigung erforderlich", default=False, readonly=True, copy=False)
     display_service_date = fields.Date(string="Einsatzdatum", compute="_compute_display_service_date", store=True)
     display_service_period = fields.Char(string="Einsatzzeitraum", compute="_compute_display_service_period")
     planned_service_start = fields.Date(
@@ -270,6 +271,8 @@ class NolteServiceReport(models.Model):
                 "views": [(False, "form")], "res_id": self.task_id.id, "target": "current"}
 
     def action_submit_review(self):
+        if any(self.mapped("correction_pending")):
+            raise UserError(_("Die korrigierte Fassung muss zuerst erneut vom Kunden bestätigt werden."))
         self.filtered(lambda report: report.state in ("customer_confirmed", "internally_amended", "returned")).write({"state": "under_review"})
 
     def _customer_mail_identity(self, service_email=None):
@@ -569,11 +572,22 @@ class NolteServiceReport(models.Model):
     def _employee_day_members(self, employee, service_date=None):
         """Confirmed app report rows of one employee on the requested service day."""
         self.ensure_one()
+        self._check_pending_day_corrections(employee, service_date or self.service_date)
         return self.env["nolte.service.report.member"].search([
             ("employee_id", "=", employee.id),
             ("service_date", "=", service_date or self.service_date),
             ("report_id.state", "in", ("customer_confirmed", "internally_amended", "under_review", "ready_to_bill", "billed")),
         ])
+
+    def _check_pending_day_corrections(self, employee, service_date):
+        pending = self.env["nolte.service.report.member"].sudo().search([
+            ("employee_id", "=", employee.id), ("service_date", "=", service_date),
+            ("segment_ids", "!=", False), ("report_id.correction_pending", "=", True),
+        ], limit=1)
+        if pending:
+            raise UserError(_("Für %(employee)s am %(date)s ist %(report)s zur Korrektur offen. Bitte diese Fassung zuerst erneut bestätigen; gemeinsame Tageswerte werden bis dahin nicht neu übertragen oder abgerechnet.") % {
+                "employee": employee.name, "date": fields.Date.to_string(service_date), "report": pending.report_id.name,
+            })
 
     def _members_day_summary(self, members):
         """Produce one daily source line without counting gaps between jobs as work.
@@ -906,6 +920,8 @@ class NolteServiceReport(models.Model):
         members = self.env["nolte.service.report.member"]
         for report in self:
             recorded = report.member_ids.filtered("segment_ids")
+            for member in recorded:
+                report._check_pending_day_corrections(member.employee_id, member.service_date)
             employees = recorded.employee_id
             members |= recorded | report.member_ids.filtered(lambda item: item.employee_id not in employees)
         return members

@@ -61,7 +61,14 @@ class CustomerOnlineSignature(http.Controller):
         if document_format == "html" and record.state == "pending":
             content, mimetype = record.html_snapshot, "text/html; charset=utf-8"
         else:
-            attachment = record.report_id.customer_pdf_attachment_id if record.state == "signed" else record.pdf_attachment_id
+            attachment = (record.confirmed_pdf_attachment_id or (
+                record.report_id.customer_pdf_attachment_id if record.snapshot_hash == record.report_id.customer_snapshot_hash
+                else request.env["ir.attachment"].sudo().browse()
+            )) if record.state == "signed" else record.pdf_attachment_id
+            if not attachment:
+                response = request.make_response("Die angefragte Berichtsfassung ist nicht verfügbar.")
+                response.status_code = 404
+                return self._secure_response(response)
             content, mimetype = attachment.raw, "application/pdf"
         response = request.make_response(content, headers=[("Content-Type", mimetype)])
         return self._secure_response(response)

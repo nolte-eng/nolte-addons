@@ -30,6 +30,7 @@ class ServiceSignatureRequest(models.Model):
     snapshot_hash = fields.Char(required=True)
     html_snapshot = fields.Text(copy=False)
     pdf_attachment_id = fields.Many2one("ir.attachment", ondelete="set null")
+    confirmed_pdf_attachment_id = fields.Many2one("ir.attachment", string="Bestätigte Fassung dieser Anfrage", readonly=True, copy=False, ondelete="restrict")
     signed_at = fields.Datetime()
     signer_name = fields.Char()
     sent_at = fields.Datetime()
@@ -70,7 +71,8 @@ class ServiceSignatureRequest(models.Model):
         except Exception as error:
             raise UserError(_("Bitte eine gültige Unterschrift zeichnen.")) from error
         report._finalize_customer_confirmation(signer_name, encoded, frozen=True)
-        self.write({"state": "signed", "signed_at": report.customer_signed_at, "signer_name": signer_name})
+        self.write({"state": "signed", "signed_at": report.customer_signed_at, "signer_name": signer_name,
+                    "confirmed_pdf_attachment_id": report.customer_pdf_attachment_id.id})
         report._queue_signed_customer_copy(self.customer_email, self.company_email)
 
 
@@ -120,6 +122,13 @@ class ServiceReport(models.Model):
             raise UserError(_("Die Kundenfassung ist für die Online-Unterschrift festgeschrieben. Bitte zuerst die Unterschriftsanfrage widerrufen, bevor Sie Berichtsdaten ändern."))
 
     def write(self, values):
+        if not self.env.su:
+            if "correction_pending" in values and any(report.correction_pending != bool(values["correction_pending"]) for report in self):
+                raise UserError(_("Der Korrekturstatus wird durch die Rückgabe und die erneute Kundenbestätigung verwaltet."))
+            if values.get("state") in ("draft", "returned") and any(report.state == "under_review" for report in self):
+                raise UserError(_("Bitte den Button ‚Zur Korrektur zurücksetzen‘ verwenden, damit die vorherige Kundenfassung erhalten bleibt."))
+            if values.get("state") in ("customer_confirmed", "internally_amended", "under_review", "ready_to_bill", "billed") and any(self.mapped("correction_pending")):
+                raise UserError(_("Die korrigierte Fassung muss zuerst erneut vom Kunden bestätigt werden."))
         protected = {"service_date", "partner_id", "company_id", "task_id", "owner_user_id", "manual_customer_name", "manual_customer_street", "manual_customer_zip", "manual_customer_city", "manual_contact_name", "manual_contact_phone", "manual_contact_email", "service_location", "service_location_name", "service_location_contact_name", "service_location_contact_phone", "machine_number", "machine_type", "overnight_count", "public_note", "work_description", "work_result", "member_ids", "employee_assignment_ids", "material_ids", "checklist_ids", "photo_ids"}
         if protected.intersection(values):
             self._check_signature_pending()
@@ -128,6 +137,66 @@ class ServiceReport(models.Model):
         if not self.env.su and {"state", "customer_snapshot_payload", "customer_snapshot_hash", "customer_signature", "customer_pdf_attachment_id", "customer_signed_at", "customer_signer_name"}.intersection(values):
             self._check_signature_pending()
         return super().write(values)
+
+    def action_return_for_correction(self):
+        self.ensure_one()
+        self.check_access("write")
+        if not self.env.user.has_group("nolte_stundenbericht.group_stundenbericht_approver"):
+            raise AccessError(_("Nur Prüfer und Administratoren dürfen Berichte zur Korrektur zurücksetzen."))
+        with self.env.cr.savepoint():
+            report = self.sudo()
+            report._lock_customer_confirmation()
+            if report.state != "under_review" or report.is_closed:
+                raise UserError(_("Nur offene Berichte im Status ‚In Prüfung‘ können zurückgesetzt werden."))
+            if report.member_ids.billing_sale_line_ids or report.member_ids.filtered(lambda member: member.billing_state == "transferred"):
+                raise UserError(_("Dieser Bericht wurde bereits an den Verkauf übergeben. Bitte die Abrechnung zuerst im Verkauf prüfen."))
+            locked_months = report.member_ids.expense_report_line_id.report_id.filtered(lambda month: month.state not in ("draft", "rejected"))
+            if locked_months:
+                raise UserError(_("Ein verknüpfter Spesenmonat ist bereits gesperrt. Bitte diesen zuerst zur Korrektur freigeben."))
+            requests = self.env["nolte.service.signature.request"].sudo().search([("report_id", "=", report.id)])
+            documents = report.customer_pdf_attachment_id | requests.pdf_attachment_id
+            if report.customer_pdf_attachment_id:
+                requests.filtered(lambda item: item.state == "signed" and not item.confirmed_pdf_attachment_id
+                    and item.snapshot_hash == report.customer_snapshot_hash).write({"confirmed_pdf_attachment_id": report.customer_pdf_attachment_id.id})
+            if report.customer_snapshot_payload or report.customer_pdf_attachment_id or report.customer_signature:
+                history = {
+                    "report": report.name, "revision": report.server_revision,
+                    "snapshot_payload": report.customer_snapshot_payload,
+                    "snapshot_hash": report.customer_snapshot_hash,
+                    "signed_at": fields.Datetime.to_string(report.customer_signed_at) if report.customer_signed_at else False,
+                    "signer": report.customer_signer_name,
+                    "signature_base64": report.customer_signature.decode("ascii") if isinstance(report.customer_signature, bytes) else report.customer_signature,
+                    "customer_pdf_attachment_id": report.customer_pdf_attachment_id.id,
+                    "returned_pdf_filename": report.returned_pdf_filename,
+                    "returned_pdf_signer": report.returned_pdf_signer,
+                }
+                documents |= self.env["ir.attachment"].sudo().create({
+                    "name": "Vorherige-Kundenfassung_%s_Revision-%s.json" % (report.name.replace("/", "-"), report.server_revision),
+                    "raw": json.dumps(history, ensure_ascii=False, sort_keys=True).encode("utf-8"),
+                    "mimetype": "application/json", "res_model": self._name, "res_id": report.id, "public": False,
+                })
+            if report.returned_signed_pdf and not report.customer_pdf_attachment_id:
+                documents |= self.env["ir.attachment"].sudo().create({
+                    "name": "Vorheriger-PDF-Ruecklauf_%s.pdf" % report.name.replace("/", "-"),
+                    "raw": base64.b64decode(report.returned_signed_pdf), "mimetype": "application/pdf",
+                    "res_model": self._name, "res_id": report.id, "public": False,
+                })
+            requests.filtered(lambda item: item.state == "pending").write({"state": "revoked"})
+            report.write({
+                "state": "returned", "correction_pending": True, "planning_draft": False,
+                "customer_snapshot_payload": False, "customer_snapshot_hash": False,
+                "customer_pdf_attachment_id": False, "customer_signature": False,
+                "customer_signer_name": False, "customer_signed_at": False,
+                "returned_signed_pdf": False, "returned_pdf_filename": False, "returned_pdf_signer": False,
+                "spesen_sync_state": "pending", "attendance_sync_state": "pending",
+                "spesen_sync_message": _("Nach der Korrektur und erneuten Kundenbestätigung werden die bestehenden Tageswerte abgeglichen."),
+                "attendance_sync_message": _("Nach der erneuten Kundenbestätigung werden die Anwesenheiten abgeglichen."),
+                "server_revision": report.server_revision + 1,
+            })
+            report.member_ids.write({"billing_state": "pending", "billing_preview": False, "billing_approved": False})
+            report.message_post(body=_("Zur Korrektur zurückgesetzt. Die vorherige Kundenfassung ist hier beigefügt. Die geänderte Fassung benötigt eine neue Kundenbestätigung; vorhandene Spesen- und Anwesenheitsdaten bleiben bis zum erneuten Abgleich erhalten."),
+                                attachment_ids=documents.ids, subtype_xmlid="mail.mt_note")
+        return True
 
     def _signature_recipients(self):
         customer = self._customer_email()
@@ -266,13 +335,14 @@ class ServiceReport(models.Model):
             raise UserError(_("Bitte eine gültige PDF-Datei mit höchstens 15 MB hochladen.")) from error
         report = self.sudo()
         report._finalize_customer_confirmation(self.returned_pdf_signer.strip(), False, frozen=True, uploaded_pdf=raw)
-        self.env["nolte.service.signature.request"].sudo().search([("report_id", "=", self.id), ("state", "=", "pending")]).write({"state": "signed", "signed_at": report.customer_signed_at, "signer_name": report.customer_signer_name})
+        self.env["nolte.service.signature.request"].sudo().search([("report_id", "=", self.id), ("state", "=", "pending")]).write({"state": "signed", "signed_at": report.customer_signed_at, "signer_name": report.customer_signer_name, "confirmed_pdf_attachment_id": report.customer_pdf_attachment_id.id})
         report.message_post(body=_("Unterschriebener PDF-Rücklauf durch %s geprüft und hinterlegt.") % self.env.user.name)
         report._queue_signed_customer_copy(*report._signature_recipients())
         return True
 
     def _finalize_customer_confirmation(self, signer_name, signature, frozen=False, uploaded_pdf=None):
         self.ensure_one()
+        self.check_access("write")
         self._lock_customer_confirmation()
         allowed = ("awaiting_signature",) if frozen else ("draft", "returned")
         if self.state not in allowed:
@@ -281,7 +351,7 @@ class ServiceReport(models.Model):
         if not frozen:
             snapshot = json.dumps(self.preview_customer_snapshot(), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
             values.update(customer_snapshot_payload=snapshot, customer_snapshot_hash=hashlib.sha256(snapshot.encode()).hexdigest())
-        self.write(values)
+        self.sudo().write({**values, "correction_pending": False})
         if uploaded_pdf is None:
             pdf, _fmt = self.env["ir.actions.report"].sudo()._render_qweb_pdf("nolte_stundenbericht.action_report_customer_service_report", self.ids)
         else:
@@ -330,6 +400,13 @@ class PendingSignatureChild(models.AbstractModel):
         return super().create(vals_list)
 
     def write(self, values):
+        if self._name == "nolte.service.report.member" and {"service_date", "employee_id", "report_id"}.intersection(values):
+            for member in self.sudo().filtered(lambda item: item.report_id.correction_pending):
+                changed = ("service_date" in values and fields.Date.to_date(values["service_date"]) != member.service_date
+                    or "employee_id" in values and values["employee_id"] != member.employee_id.id
+                    or "report_id" in values and values["report_id"] != member.report_id.id)
+                if changed and (member.work_report_line_id or member.expense_report_line_id or member.attendance_ids):
+                    raise UserError(_("Bereits übertragene Einsatztage dürfen nicht verschoben werden. Bitte den verknüpften Spesen- und Anwesenheitstag zuerst im Büro prüfen."))
         self.mapped("report_id")._check_signature_pending()
         if values.get("report_id"):
             self.env["nolte.service.report"].browse(values["report_id"])._check_signature_pending()
@@ -338,6 +415,9 @@ class PendingSignatureChild(models.AbstractModel):
         return super().write(values)
 
     def unlink(self):
+        if self._name == "nolte.service.report.member" and self.sudo().filtered(lambda member: member.report_id.correction_pending
+                and (member.work_report_line_id or member.expense_report_line_id or member.attendance_ids)):
+            raise UserError(_("Bereits übertragene Einsatztage dürfen nicht gelöscht werden. Bitte die Verknüpfungen zuerst im Büro prüfen."))
         self.mapped("report_id")._check_signature_pending()
         return super().unlink()
 

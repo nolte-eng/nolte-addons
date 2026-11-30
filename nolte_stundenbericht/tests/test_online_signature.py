@@ -383,3 +383,109 @@ class TestOnlineSignature(TransactionCase):
         with self.assertRaises(AccessError), self.cr.savepoint():
             other.with_user(self.technician).action_resume_signature_email()
         self.assertFalse(self.env['res.partner'].search_count([('email', '=', 'forged@additional.example.invalid')]))
+
+    def _correction_reviewer(self):
+        return self.env['res.users'].with_context(no_reset_password=True).create({
+            'name': 'Correction reviewer', 'login': 'test_correction_reviewer',
+            'group_ids': [Command.set([self.env.ref('nolte_stundenbericht.group_stundenbericht_approver').id])],
+            'company_id': self.env.company.id, 'company_ids': [Command.set(self.env.company.ids)],
+        })
+
+    def _review_report(self):
+        import json
+        report = self.env['nolte.service.report'].create({
+            'name': 'REVIEW-CORRECTION', 'owner_user_id': self.technician.id, 'state': 'under_review',
+            'manual_contact_email': 'correction@example.invalid', 'work_description': 'Original work',
+            'customer_snapshot_payload': json.dumps({'report': {'note': 'Original evidence'}}),
+            'customer_snapshot_hash': 'original-digest', 'customer_signed_at': fields.Datetime.now(),
+            'customer_signer_name': 'Original customer',
+        })
+        pdf = self.env['ir.attachment'].create({'name': 'Original-signed.pdf', 'raw': b'%PDF-1.4 ORIGINAL',
+            'res_model': report._name, 'res_id': report.id})
+        report.customer_pdf_attachment_id = pdf
+        token = 'A' * 43
+        request = self.env['nolte.service.signature.request'].create({
+            'report_id': report.id, 'token_hash': hashlib.sha256(token.encode()).hexdigest(),
+            'state': 'signed', 'expires_at': fields.Datetime.now() + timedelta(days=14),
+            'requested_by_id': self.technician.id, 'customer_email': 'correction@example.invalid',
+            'company_email': 'service@example.invalid', 'snapshot_hash': report.customer_snapshot_hash,
+            'signer_name': 'Original customer', 'signed_at': report.customer_signed_at,
+        })
+        return report, pdf, request, token
+
+    def test_review_can_return_to_correction_with_old_evidence_and_new_confirmation(self):
+        import json
+        from types import SimpleNamespace
+        from werkzeug.wrappers import Response
+        from ..controllers import online_signature as public_controller
+        reviewer = self._correction_reviewer()
+        report, original_pdf, request, token = self._review_report()
+        payload = report.customer_snapshot_payload
+        report.with_user(reviewer).action_return_for_correction()
+        self.assertEqual(report.state, 'returned')
+        self.assertTrue(report.correction_pending)
+        self.assertFalse(report.customer_pdf_attachment_id)
+        self.assertFalse(report.customer_snapshot_payload)
+        self.assertFalse(report.customer_signed_at)
+        self.assertEqual(original_pdf.raw, b'%PDF-1.4 ORIGINAL')
+        self.assertEqual(request.state, 'signed')
+        self.assertEqual(request.confirmed_pdf_attachment_id, original_pdf)
+        history = self.env['ir.attachment'].search([('res_model', '=', report._name), ('res_id', '=', report.id), ('mimetype', '=', 'application/json')])
+        self.assertEqual(json.loads(history.raw)['snapshot_payload'], payload)
+        self.assertFalse(history.public)
+        report.with_user(self.technician).write({'work_description': 'Corrected work'})
+        with self.assertRaises(UserError), self.cr.savepoint():
+            report.with_user(reviewer).action_submit_review()
+        with self.assertRaises(UserError), self.cr.savepoint():
+            report.with_user(reviewer).write({'state': 'under_review'})
+        with self.assertRaises(UserError), self.cr.savepoint():
+            report.with_user(self.technician).write({'correction_pending': False})
+        renderer = self.env['ir.actions.report']
+        with patch.object(type(renderer), '_render_qweb_pdf', return_value=(b'%PDF-1.4 CORRECTED', 'pdf')), \
+             patch.object(type(report), 'action_sync_after_customer_confirmation', return_value=True):
+            report.with_user(self.technician)._finalize_customer_confirmation('Customer again', False)
+        self.assertFalse(report.correction_pending)
+        self.assertEqual(report.state, 'customer_confirmed')
+        self.assertNotEqual(report.customer_pdf_attachment_id, original_pdf)
+        self.assertEqual(report.customer_pdf_attachment_id.raw, b'%PDF-1.4 CORRECTED')
+        report.with_user(reviewer).action_submit_review()
+        self.assertEqual(report.state, 'under_review')
+        # The old signed link must still serve its own PDF, never the new one.
+        fake = SimpleNamespace(env=self.env, make_response=lambda body, headers=None: Response(body, headers=headers))
+        with patch.object(public_controller, 'request', fake):
+            response = public_controller.CustomerOnlineSignature().signature_document(token, 'pdf')
+        self.assertEqual(response.data, b'%PDF-1.4 ORIGINAL')
+
+    def test_review_reset_requires_reviewer_and_rejects_transferred_or_closed_reports(self):
+        reviewer = self._correction_reviewer()
+        report, pdf, request, token = self._review_report()
+        with self.assertRaises(AccessError), self.cr.savepoint():
+            report.with_user(self.technician).action_return_for_correction()
+        with self.assertRaises(UserError), self.cr.savepoint():
+            report.with_user(reviewer).write({'state': 'returned'})
+        employee = self.env['hr.employee'].create({'name': 'Transferred correction employee'})
+        member = self.env['nolte.service.report.member'].create({'report_id': report.id,
+            'employee_id': employee.id, 'billing_state': 'transferred'})
+        with self.assertRaises(UserError), self.cr.savepoint():
+            report.with_user(reviewer).action_return_for_correction()
+        self.assertEqual(report.state, 'under_review')
+        self.assertEqual(report.customer_pdf_attachment_id, pdf)
+        self.assertFalse(report.correction_pending)
+        member.billing_state = 'pending'
+        report.state = 'billed'
+        with self.assertRaises(UserError), self.cr.savepoint():
+            report.with_user(reviewer).action_return_for_correction()
+
+    def test_unsigned_review_can_be_returned_and_stale_preview_is_cleared(self):
+        reviewer = self._correction_reviewer()
+        employee = self.env['hr.employee'].create({'name': 'Unsigned review employee'})
+        report = self.env['nolte.service.report'].create({'state': 'under_review',
+            'owner_user_id': self.technician.id, 'member_ids': [Command.create({
+                'employee_id': employee.id, 'billing_state': 'preview', 'billing_preview': {'work_normal': 10},
+                'billing_approved': {'work_normal': 10}})]})
+        report.with_user(reviewer).action_return_for_correction()
+        self.assertEqual(report.state, 'returned')
+        self.assertTrue(report.correction_pending)
+        self.assertEqual(report.member_ids.billing_state, 'pending')
+        self.assertFalse(report.member_ids.billing_preview)
+        self.assertFalse(report.member_ids.billing_approved)

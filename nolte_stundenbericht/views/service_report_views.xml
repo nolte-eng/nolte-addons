@@ -30,6 +30,7 @@
                     <button name="action_resume_signature_email" type="object" string="E-Mail fortsetzen" class="btn-primary" invisible="not can_resume_signature_email"/>
                     <button name="action_revoke_online_signature" type="object" string="Unterschriftsanfrage widerrufen" invisible="state != 'awaiting_signature'" confirm="Den Kundenlink ungültig machen und den Bericht wieder zur Bearbeitung freigeben?"/>
                     <button name="action_submit_review" type="object" string="Zur Prüfung" invisible="state not in ('customer_confirmed', 'internally_amended', 'returned')"/>
+                    <button name="action_return_for_correction" type="object" string="Zur Korrektur zurücksetzen" invisible="state != 'under_review' or is_closed" groups="nolte_stundenbericht.group_stundenbericht_approver" confirm="Den Bericht zur Bearbeitung freigeben? Die vorherige Kundenfassung wird aufbewahrt. Nach der Änderung ist eine neue Kundenbestätigung erforderlich."/>
                     <button name="action_open_billing_approval_wizard" type="object" string="Abrechnung prüfen und an Verkauf übergeben" class="btn-primary" invisible="state != 'under_review'" groups="nolte_stundenbericht.group_stundenbericht_manager"/>
                     <button name="action_transfer_missing_material" type="object" string="Material ins Angebot nachtragen" invisible="state != 'ready_to_bill' or not sale_order_id or not material_ids" groups="nolte_stundenbericht.group_stundenbericht_approver"/>
                     <button name="action_send_customer_pdf" type="object" string="PDF an Kunden senden" groups="nolte_stundenbericht.group_stundenbericht_approver"/>
@@ -37,6 +38,9 @@
                     <field name="state" widget="statusbar" statusbar_visible="draft,awaiting_signature,customer_confirmed,internally_amended,under_review,ready_to_bill,billed"/>
                 </header>
                 <sheet>
+                    <field name="correction_pending" invisible="1"/>
+                    <div class="alert alert-warning" invisible="not correction_pending">Zur Korrektur freigegeben. Nach der Änderung bitte eine neue Kundenbestätigung einholen. Die vorherige Kundenfassung finden Sie im Verlauf.</div>
+                    <div class="alert alert-info" invisible="state != 'under_review' or not is_closed">Der zugehörige Einsatz ist bereits abgeschlossen, abgerechnet oder archiviert. Bitte diesen zuerst in der Planung prüfen und bei Bedarf wieder freigeben, bevor der Bericht zurückgesetzt wird.</div>
                     <widget name="web_ribbon" title="Im Archiv" bg_color="text-bg-success" invisible="not is_closed"/>
                     <field name="is_closed" invisible="1"/>
                     <field name="archived_manually" invisible="1"/>
