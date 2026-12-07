@@ -121,6 +121,10 @@ class ServiceReport(models.Model):
         if any(report.state == "awaiting_signature" for report in self):
             raise UserError(_("Die Kundenfassung ist für die Online-Unterschrift festgeschrieben. Bitte zuerst die Unterschriftsanfrage widerrufen, bevor Sie Berichtsdaten ändern."))
 
+    def _check_mobile_draft_pending(self):
+        if not self.env.su and any(report.mobile_draft_payload for report in self):
+            raise UserError(_("Es liegen neuere, automatisch gesicherte App-Eingaben vor. Bitte diese zuerst in der App weiterbearbeiten und vollständig übertragen, damit keine Eingaben überschrieben werden."))
+
     def _check_customer_data_editable(self):
         self._check_signature_pending()
         if not self.env.su and any(report.state not in ("draft", "returned") for report in self):
@@ -137,7 +141,9 @@ class ServiceReport(models.Model):
         protected = {"service_date", "partner_id", "company_id", "task_id", "owner_user_id", "manual_customer_name", "manual_customer_street", "manual_customer_zip", "manual_customer_city", "manual_contact_name", "manual_contact_phone", "manual_contact_email", "service_location", "service_location_name", "service_location_contact_name", "service_location_contact_phone", "machine_number", "machine_type", "overnight_count", "public_note", "work_description", "work_result", "member_ids", "employee_assignment_ids", "material_ids", "checklist_ids", "photo_ids"}
         # Delivery addresses remain editable; they do not change signed content.
         protected.discard("manual_contact_email")
-        protected.update({"name", "flat_rate_line_ids", "country_rate_key", "bmf_rate_id"})
+        protected.update({"mobile_draft_payload", "mobile_draft_revision", "name", "flat_rate_line_ids", "country_rate_key", "bmf_rate_id"})
+        if (protected - {"mobile_draft_payload", "mobile_draft_revision", "photo_ids"}).intersection(values):
+            self._check_mobile_draft_pending()
         if protected.intersection(values):
             self._check_customer_data_editable()
         if not self.env.su and values.get("state") in ("draft", "returned", "awaiting_signature") and any(report.state not in ("draft", "returned") for report in self):
@@ -229,6 +235,8 @@ class ServiceReport(models.Model):
         actor = self.env.user
         report = self.sudo()
         report._lock_customer_confirmation()
+        if report.mobile_draft_payload:
+            raise UserError(_("Es liegen automatisch gesicherte Eingaben vor. Bitte den Bericht in der App weiterbearbeiten und vor der Unterschrift vollständig übertragen."))
         if report.state not in ("draft", "returned"):
             raise UserError(_("Eine neue Anfrage ist nur für einen unbestätigten Bericht möglich. Eine bestehende Anfrage bitte zuerst widerrufen."))
         customer, company = report._signature_recipients()
@@ -358,6 +366,8 @@ class ServiceReport(models.Model):
         self.ensure_one()
         self.check_access("write")
         self._lock_customer_confirmation()
+        if self.mobile_draft_payload:
+            raise UserError(_("Bitte die automatisch gesicherten Eingaben zuerst in der App prüfen und vollständig übertragen."))
         allowed = ("awaiting_signature",) if frozen else ("draft", "returned")
         if self.state not in allowed:
             raise UserError(_("Der Bericht wurde bereits bestätigt oder geändert."))
@@ -410,6 +420,7 @@ class PendingSignatureChild(models.AbstractModel):
                 reports |= self.env["nolte.service.report.member"].browse(parent_id).report_id
             else:
                 reports |= self.env["nolte.service.report"].browse(parent_id)
+        reports._check_mobile_draft_pending()
         reports._check_customer_data_editable()
         return super().create(vals_list)
 
@@ -423,6 +434,7 @@ class PendingSignatureChild(models.AbstractModel):
                     raise UserError(_("Bereits übertragene Einsatztage dürfen nicht verschoben werden. Bitte den verknüpften Spesen- und Anwesenheitstag zuerst im Büro prüfen."))
         derived = {"billing_state", "billing_preview", "billing_approved", "billing_sale_line_ids", "work_report_line_id", "expense_report_line_id", "attendance_ids"} if self._name == "nolte.service.report.member" else {"sale_line_id"} if self._name == "nolte.service.report.flat.rate" else set()
         if set(values) - derived:
+            self.mapped("report_id")._check_mobile_draft_pending()
             self.mapped("report_id")._check_customer_data_editable()
         else:
             self.mapped("report_id")._check_signature_pending()
@@ -436,6 +448,7 @@ class PendingSignatureChild(models.AbstractModel):
         if self._name == "nolte.service.report.member" and self.sudo().filtered(lambda member: member.report_id.correction_pending
                 and (member.work_report_line_id or member.expense_report_line_id or member.attendance_ids)):
             raise UserError(_("Bereits übertragene Einsatztage dürfen nicht gelöscht werden. Bitte die Verknüpfungen zuerst im Büro prüfen."))
+        self.mapped("report_id")._check_mobile_draft_pending()
         self.mapped("report_id")._check_customer_data_editable()
         return super().unlink()
 

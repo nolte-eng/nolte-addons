@@ -26,9 +26,9 @@ document.addEventListener("DOMContentLoaded", () => {
     };
     let activeDraftUuid = window.nolteStundenbericht?.getCurrentDraftUuid?.() || null;
     const allPhotos = () => transaction("readonly", store => store.getAll());
-    const queued = async (draftUuid = activeDraftUuid) => {
+    const queued = async (draftUuid = activeDraftUuid, includeLegacy=true) => {
         const entries = await allPhotos();
-        return draftUuid ? entries.filter(photo => photo.draftUuid === draftUuid || !photo.draftUuid) : [];
+        return draftUuid ? entries.filter(photo => photo.draftUuid === draftUuid || (includeLegacy && !photo.draftUuid)) : [];
     };
     const save = item => transaction("readwrite", store => store.put(item));
     const remove = id => transaction("readwrite", store => store.delete(id));
@@ -36,9 +36,18 @@ document.addEventListener("DOMContentLoaded", () => {
         const entries = await queued();
         status.textContent = message || (entries.length ? `${entries.length} Foto(s) für diesen Entwurf vorgemerkt.` : "Noch keine Fotos für diesen Entwurf ausgewählt.");
     };
+    const uploaded = new Map();
     const render = async () => {
         const entries = await queued();
         preview.replaceChildren();
+        const current = window.nolteStundenbericht?.getCurrentReport?.();
+        const stored = [...new Map([...(current?.mobileUuid === activeDraftUuid ? current.photos || [] : []), ...(uploaded.get(activeDraftUuid) || [])].map(photo => [photo.id, photo])).values()];
+        for (const photo of stored) {
+            const cell=document.createElement("div");cell.className="col-6";
+            const image=document.createElement("img");image.src=`/web/content/${photo.id}`;image.alt=photo.name;image.className="img-fluid rounded border";
+            const label=document.createElement("small");label.className="d-block text-muted";label.textContent="Auf dem Server gespeichert";
+            cell.append(image,label);preview.append(cell);
+        }
         entries.forEach(photo => {
             const cell = document.createElement("div"); cell.className = "col-6";
             const image = document.createElement("img"); image.src = photo.data; image.alt = photo.name; image.className = "img-fluid rounded border";
@@ -61,21 +70,23 @@ document.addEventListener("DOMContentLoaded", () => {
     inputs.forEach(input => { input.onchange = () => addSelectedPhotos(input); });
     const previousFetch = window.fetch;
     window.fetch = async (...args) => {
-        const isUpsert = String(args[0]).includes("/reports/upsert");
+        const isBackup = String(args[0]).includes("/reports/save-draft");
+        const isUpsert = isBackup || String(args[0]).includes("/reports/upsert");
         const response = await previousFetch(...args);
         if (!isUpsert || !response.ok) return response;
         const body = await response.clone().json().catch(() => null);
         const mobileUuid = body?.result?.mobileUuid;
-        const entries = await queued(mobileUuid);
+        const entries = await queued(mobileUuid, !isBackup);
         if (!mobileUuid || !entries.length) return response;
         try {
             for (const photo of entries) {
                 const upload = await previousFetch("/nolte_stundenbericht/api/v1/reports/photo-upload", {
-                    method: "POST", headers: {"Content-Type": "application/json"},
+                    method: "POST", signal: args[1]?.signal, headers: {"Content-Type": "application/json"},
                     body: JSON.stringify({jsonrpc: "2.0", method: "call", id: Date.now(), params: {mobile_uuid: mobileUuid, filename: photo.name, data: photo.data}}),
                 });
                 const uploadBody = await upload.json().catch(() => null);
                 if (!upload.ok || uploadBody?.error) throw new Error("upload failed");
+                if (uploadBody.result?.photos) uploaded.set(mobileUuid, uploadBody.result.photos);
                 await remove(photo.id);
             }
             await updateStatus("Fotos wurden hochgeladen.");
@@ -84,6 +95,7 @@ document.addEventListener("DOMContentLoaded", () => {
         return response;
     };
     window.addEventListener("nolte:draft-loaded", async () => { activeDraftUuid = window.nolteStundenbericht?.getCurrentDraftUuid?.() || null; await updateStatus(); await render(); });
+    window.addEventListener("nolte:report-updated", async () => {await updateStatus(); await render();});
     window.addEventListener("nolte:new-report", async () => { activeDraftUuid = null; await updateStatus(); await render(); });
     window.addEventListener("nolte:draft-deleted", async event => {
         for (const photo of await allPhotos()) if (photo.draftUuid === event.detail.mobileUuid) await remove(photo.id);

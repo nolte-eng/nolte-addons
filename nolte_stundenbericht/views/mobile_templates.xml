@@ -27,8 +27,8 @@
             </div>
             <div class="text-end ns-header-actions"><span class="badge text-bg-secondary" data-status="">Offline bereit</span><small class="d-block mt-1" data-draft-state=""></small><a class="btn btn-outline-primary mt-2 d-none" data-task-back-link="" href="#">Zum Einsatzauftrag</a> <button class="btn btn-primary mt-2" type="button" data-new-report="">＋ Neuer Bericht</button></div>
           </header>
-          <div class="alert ns-message" data-message="">Entw&#xFC;rfe werden auf diesem Ger&#xE4;t gespeichert und bei Verbindung synchronisiert.</div>
-          <section class="card mb-3" data-report-view="home" data-recent-reports=""><div class="card-body"><h2 class="h5 mb-2">Letzte Berichte</h2><p class="small text-muted mb-0">Wird geladen …</p></div></section>
+          <div class="alert ns-message" data-message="">Entwürfe werden auf diesem Gerät und bei Verbindung zusätzlich auf dem Server gesichert. Du kannst sie unter Berichte weiterbearbeiten.</div>
+          <section class="card mb-3" data-report-view="home" data-recent-reports=""><div class="card-body"><h2 class="h5 mb-2">Offene Berichte weiterbearbeiten</h2><p class="small text-muted mb-0">Wird geladen …</p></div></section>
           <section class="card mb-3" data-report-view="home" data-local-drafts=""><div class="card-body"><h2 class="h5 mb-2">Entwürfe auf diesem Gerät</h2><p class="small text-muted mb-0">Keine lokalen Entwürfe.</p></div></section>
           <nav class="ns-section-nav mb-3" aria-label="Berichtsbereiche">
             <a href="#" data-view-target="general">Allgemein</a><a href="#" data-view-target="notes">Bemerkungen</a><a href="#" data-view-target="times">Zeiterfassung</a><a href="#" data-view-target="materials">Material</a><a href="#" data-view-target="flat-rates">Pauschalen</a><a href="#" data-view-target="photos">Fotos</a><a href="#" data-view-target="checklist">Einsatzabschluss</a><a href="#" data-view-target="signature">Unterschrift</a>
@@ -275,18 +275,18 @@
       </main>
         <script type="module" src="/nolte_stundenbericht/static/src/js/uuid.js?v=2"/>
         <script type="module" src="/nolte_stundenbericht/static/src/js/day_copy.js?v=1"/>
-        <script type="module" src="/nolte_stundenbericht/static/src/js/mobile.js?v=81"/>
+        <script type="module" src="/nolte_stundenbericht/static/src/js/mobile.js?v=82"/>
         <script type="module" src="/nolte_stundenbericht/static/src/js/company_search.js?v=1"/>
         <script type="module" src="/nolte_stundenbericht/static/src/js/flat_rates.js?v=2"/>
         <script type="module" src="/nolte_stundenbericht/static/src/js/return_trip.js?v=6"/>
         <script type="module" src="/nolte_stundenbericht/static/src/js/materials.js?v=6"/>
         <script type="module" src="/nolte_stundenbericht/static/src/js/checklist.js?v=7"/>
-        <script type="module" src="/nolte_stundenbericht/static/src/js/photos.js?v=6"/>
-        <script type="module" src="/nolte_stundenbericht/static/src/js/recent_reports.js?v=6"/>
+        <script type="module" src="/nolte_stundenbericht/static/src/js/photos.js?v=7"/>
+        <script type="module" src="/nolte_stundenbericht/static/src/js/recent_reports.js?v=7"/>
         <script type="module" src="/nolte_stundenbericht/static/src/js/confirmation_preview.js?v=4"/>
         <script src="/nolte_stundenbericht/static/src/js/request_online_signature.js?v=3" defer="defer"/>
         <script type="module" src="/nolte_stundenbericht/static/src/js/pdf_preview.js?v=2"/>
-        <script type="module" src="/nolte_stundenbericht/static/src/js/local_drafts.js?v=2"/>
+        <script type="module" src="/nolte_stundenbericht/static/src/js/local_drafts.js?v=3"/>
         <script type="module" src="/nolte_stundenbericht/static/src/js/view_navigation.js?v=2"/>
     </t>
   </template>

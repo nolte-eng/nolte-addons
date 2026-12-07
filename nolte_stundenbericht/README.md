@@ -124,3 +124,26 @@ Private Aufgaben bleiben für persönliche Arbeit verfügbar; die Zuordnung zum
 Einsatzbericht verlangt zuerst ein Projekt, normalerweise **Aussendienst**.
 Bei verknüpften Aufgaben kann das Projekt nicht entfernt werden. Die Prüfung
 gilt auch für Importe und direkte Schnittstellenaufrufe.
+
+## Begonnene Berichte am nächsten Tag fortsetzen
+
+Die App sichert Eingaben weiterhin lokal unter dem bestehenden Speicherschlüssel
+und bei Verbindung automatisch zusätzlich auf dem Server. Die Serversicherung
+enthält auch unvollständige Zeitzeilen und löst keine Abrechnung, Spesen- oder
+Anwesenheitsübergabe aus. Vorgemerkte, eindeutig zugeordnete Fotos werden bei
+Verbindung ebenfalls hochgeladen. Erst die geprüfte vollständige Übertragung
+vor der Unterschrift übernimmt die Angaben in die normalen Berichtspositionen.
+
+Unter **Berichte → Offene Berichte weiterbearbeiten** bleiben offene Entwürfe
+unabhängig vom Einsatztag und zusätzlich zur Liste der letzten fertigen Berichte
+verfügbar. Die Liste wird nach Sicherungen und beim erneuten Öffnen aktualisiert.
+Eine ausdrücklich begonnene neue Meldung bleibt ein eigener Bericht; die erneute
+Auswahl eines Auftrags bietet ansonsten den vorhandenen eigenen Entwurf an.
+
+Beim Schließen oder Ausblenden der App wird der aktuelle Eingabestand sofort
+lokal gesichert. Ohne Verbindung steht nur die lokale Kopie zur Verfügung; die
+App zeigt diesen Zustand an und versucht die Serversicherung nach der Rückkehr
+ins Netz erneut. Bestehende Safari/Home-Bildschirm-Speicher bleiben erhalten.
+Lokale Kopien eines anderen angemeldeten Mitarbeiters werden nicht übernommen.
+Bei abweichenden Fassungen auf mehreren Geräten wird die lokale Kopie bewahrt
+und ein Hinweis zum Abgleich angezeigt, statt neuere Serverdaten zu überschreiben.

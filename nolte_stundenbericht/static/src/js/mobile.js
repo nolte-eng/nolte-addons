@@ -1,11 +1,16 @@
 /** @odoo-module **/
+import {createDraftBackupQueue} from "./draft_backup.js?v=1";
 const DRAFT_KEY = "nolte-stundenbericht-drafts-v1";
 const SYNCED_STATE_KEY = "nolte-stundenbericht-sync-complete-v1";
 const taskOptionLabel = assignment => `${assignment.customerName || "Ohne Kundenzuordnung"} · ${assignment.name || "Einsatzauftrag"}`;
 const uuid = () => window.nolteUuid();
-const drafts = () => { try { return JSON.parse(localStorage.getItem(DRAFT_KEY) || "[]"); } catch { return []; } };
-const storeDrafts = value => localStorage.setItem(DRAFT_KEY, JSON.stringify(value));
-const rpc = (url, params) => fetch(url, {
+let draftOwner = null;
+const allDrafts = () => { try { const value=JSON.parse(localStorage.getItem(DRAFT_KEY) || "[]"); return Array.isArray(value) ? value : []; } catch { return []; } };
+const belongsToOwner = draft => draftOwner !== null && String(draft.employeeId) === String(draftOwner);
+const drafts = () => allDrafts().filter(belongsToOwner);
+const storeDrafts = value => localStorage.setItem(DRAFT_KEY, JSON.stringify([...allDrafts().filter(item => !belongsToOwner(item)), ...value]));
+const rpc = (url, params, options={}) => fetch(url, {
+    signal: options.signal,
     method: "POST", credentials: "same-origin", headers: {"Content-Type": "application/json"},
     body: JSON.stringify({jsonrpc: "2.0", method: "call", params, id: Date.now()}),
 }).then(response => response.json()).then(response => {
@@ -117,11 +122,15 @@ document.addEventListener("DOMContentLoaded", () => {
     const dayDate = app.querySelector("[data-day-date]");
     const dayList = app.querySelector("[data-day-list]");
     const timeEmployee = app.querySelector("[data-time-employee]");
+    let bootstrapData = null;
+    let startNewReport = false;
+    let restoringDraft = false;
     let report = null;
     let currentDraft = null;
     let syncCompleted = false;
     let syncInProgress = false;
     let contentRevision = 0;
+    let persistedContentRevision = 0;
     let activeView = "home";
     const transferStatus = app.querySelector("[data-transfer-status]");
     const transferRetry = app.querySelector("[data-transfer-retry]");
@@ -331,8 +340,16 @@ document.addEventListener("DOMContentLoaded", () => {
     window.addEventListener("online", online);
     window.addEventListener("offline", online);
     document.head.insertAdjacentHTML("beforeend", '<link rel="manifest" href="/nolte_stundenbericht/manifest.webmanifest">');
-    if ("serviceWorker" in navigator) navigator.serviceWorker.register("/nolte_stundenbericht/service-worker.js?v=58", {scope: "/"}).catch(() => null);
-    const boot = rpc("/nolte_stundenbericht/api/v1/bootstrap", entryTaskId ? {task_id: entryTaskId} : {}).then(data => {
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("/nolte_stundenbericht/service-worker.js?v=60", {scope: "/"}).catch(() => null);
+    const boot = rpc("/nolte_stundenbericht/api/v1/bootstrap", entryTaskId ? {task_id: entryTaskId} : {}).catch(error => {
+        let cached;
+        try { cached=JSON.parse(localStorage.getItem("nolte-stundenbericht-bootstrap-v1") || "null"); } catch {}
+        if (cached?.employee && (!navigator.onLine || error instanceof TypeError)) return cached;
+        throw error;
+    }).then(data => {
+        draftOwner = data.employee.id;
+        try { localStorage.setItem("nolte-stundenbericht-bootstrap-v1", JSON.stringify(data)); } catch {}
+        bootstrapData = data;
         renderWorkTemplates(data.workTemplates || []);
         const countryField = field("countryRateKey");
         const selectedCountry = countryField.value || "DE";
@@ -391,6 +408,7 @@ document.addEventListener("DOMContentLoaded", () => {
             field("taskId").append(option);
         }
         renderDays();
+        window.dispatchEvent(new Event("nolte:drafts-changed"));
         return data;
     });
     const applyTaskDefaults = () => {
@@ -453,7 +471,8 @@ document.addEventListener("DOMContentLoaded", () => {
         select.disabled = true;
         taskClaimInProgress = true;
         try {
-            const claimed = await rpc("/nolte_stundenbericht/api/v1/tasks/claim", {task_id: Number(chosen)});
+            const claimed = await rpc("/nolte_stundenbericht/api/v1/tasks/claim", {task_id: Number(chosen), resume: !startNewReport});
+            startNewReport = false;
             if (claimed.reportId) {
                 const data = await rpc("/nolte_stundenbericht/api/v1/reports/load", {report_id: claimed.reportId});
                 await loadServerReport(data);
@@ -589,22 +608,26 @@ document.addEventListener("DOMContentLoaded", () => {
     dayDate.addEventListener("change", () => { if (!days[dayDate.value]) days[dayDate.value] = []; renderDays(); scheduleAutoSave(); });
     app.querySelector("[data-day-add]").onclick = () => { const next = new Date(`${dayDate.value || field("serviceDate").value}T12:00:00`); if (Number.isNaN(next.valueOf())) return; do { next.setDate(next.getDate() + 1); } while (days[next.toISOString().slice(0, 10)]); dayDate.value = next.toISOString().slice(0, 10); days[dayDate.value] = []; renderDays(); scheduleAutoSave(); };
     days[dayDate.value] = days[dayDate.value] || []; renderDays();
-    const buildDraft = async () => {
-        const bootstrap = await boot;
+    const buildDraftNow = bootstrap => {
         const task = field("taskId").selectedOptions[0];
+        currentDraft ||= {mobileUuid:uuid(), mobileRevision:0};
         saveActiveSchedule();
         const employeeDays = Object.entries(employeeSchedules).flatMap(([employeeId, employeeDates]) => Object.keys(employeeDates || {}).sort().map(date => ({employeeId: Number(employeeId), date, segments: (employeeDates[date] || []).filter(segment => isQuarterHour(segment.start) && isQuarterHour(segment.end))}))).filter(item => item.segments.length);
         const serviceDays = Object.keys(days).sort().map(date => ({date, segments: (days[date] || []).filter(segment => isQuarterHour(segment.start) && isQuarterHour(segment.end))})).filter(item => item.segments.length);
-        return {
+        return JSON.parse(JSON.stringify({
             mobileUuid: currentDraft?.mobileUuid || uuid(),
             mobileRevision: (currentDraft?.mobileRevision || 0) + 1,
             serverRevision: currentDraft?.serverRevision,
+            serverSavedRevision: currentDraft?.serverSavedRevision,
+            lastBackupAttempt: currentDraft?.lastBackupAttempt,
             employeeId: bootstrap.employee.id,
             employeeIds: [...new Set([Number(bootstrap.employee.id), ...Object.keys(employeeSchedules).filter(id => id !== "self").map(Number)])],
             employeeDays,
             employeeSchedules,
             activeEmployeeId: Number(activeEmployeeId),
             taskId: field("taskId").value || currentDraft?.taskId || null,
+            taskName: task?.textContent || "",
+            customerName: task?.dataset.customerName || field("manualCustomerName").value || "",
             partnerId: task?.dataset.customerId || field("manualPartnerId")?.value || null,
             manualCustomerName: field("manualCustomerName").value,
             manualCustomerStreet: field("manualCustomerStreet").value,
@@ -632,15 +655,68 @@ document.addEventListener("DOMContentLoaded", () => {
             checklist: window.nolteStundenbericht?.checklist?.export?.() || [],
             days: serviceDays,
             segments: serviceDays[0]?.segments || [],
-        };
+        }));
     };
+    const buildDraft = async () => buildDraftNow(await boot);
+    const backup = createDraftBackupQueue({
+        snapshot: () => currentDraft ? JSON.parse(JSON.stringify(currentDraft)) : null,
+        enabled: () => navigator.onLine && !syncInProgress && !taskClaimInProgress && !restoringDraft && Boolean(currentDraft) && (!report || ["draft", "returned"].includes(report.state)),
+        send: (draft, signal) => {
+            const attempted={...draft}; delete attempted.lastBackupAttempt;
+            const entries=drafts();
+            for (const item of entries) if (item.mobileUuid===draft.mobileUuid) item.lastBackupAttempt=attempted;
+            try { storeDrafts(entries); } catch {}
+            if (currentDraft?.mobileUuid===draft.mobileUuid) currentDraft.lastBackupAttempt=attempted;
+            return rpc("/nolte_stundenbericht/api/v1/reports/save-draft", {payload:attempted}, {signal});
+        },
+        saved: (sent, result) => {
+            const entries = drafts();
+            for (const item of entries) if (item.mobileUuid === sent.mobileUuid) {
+                item.serverRevision=result.serverRevision;
+                item.serverSavedRevision=sent.mobileRevision;
+            }
+            try { storeDrafts(entries); } catch {}
+            if (currentDraft?.mobileUuid === sent.mobileUuid) {
+                currentDraft.serverRevision=result.serverRevision;
+                currentDraft.serverSavedRevision=sent.mobileRevision;
+                if (report?.mobileUuid === sent.mobileUuid) report.serverRevision=result.serverRevision;
+                draftState.textContent = currentDraft.mobileRevision === sent.mobileRevision ? "Entwurf auf dem Server gespeichert" : "Neue Änderungen werden noch gesichert …";
+            }
+            window.dispatchEvent(new Event("nolte:server-draft-saved"));
+        },
+        failed: error => { draftState.textContent = `Nur auf diesem Gerät gesichert · ${error.message || "Server nicht erreichbar"}`; },
+    });
+    // Also transfer during continuous typing, when a debounce alone never fires.
+    setInterval(async () => {
+        if (bootstrapData && !syncInProgress && !taskClaimInProgress && !restoringDraft && contentRevision !== persistedContentRevision && (!report || ["draft", "returned"].includes(report.state))) {
+            try { await saveDraftLocally(true); } catch { draftState.textContent="Die lokale Sicherung konnte nicht aktualisiert werden."; }
+        }
+        backup.flush();
+    }, 10000);
+    window.addEventListener("online", () => backup.flush(true));
+    const persistBeforeSuspension = () => {
+        if (!bootstrapData || syncInProgress || restoringDraft || (!currentDraft && !contentRevision)) return;
+        if (report && !["draft", "returned"].includes(report.state)) return;
+        clearTimeout(autoSaveTimer);
+        try {
+            currentDraft=buildDraftNow(bootstrapData);
+            storeDrafts([...drafts().filter(item => item.mobileUuid !== currentDraft.mobileUuid), currentDraft]);
+            backup.schedule();
+            backup.flush();
+        } catch { draftState.textContent="Sicherung fehlgeschlagen. Bitte die Seite geöffnet lassen."; backup.schedule(); backup.flush(); }
+    };
+    window.addEventListener("pagehide", persistBeforeSuspension);
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") persistBeforeSuspension(); });
     const saveDraftLocally = async (automatic = false) => {
         currentDraft = await buildDraft();
+        if (!restoringDraft && !syncInProgress) backup.schedule();
         storeDrafts([...drafts().filter(item => item.mobileUuid !== currentDraft.mobileUuid), currentDraft]);
+        persistedContentRevision = contentRevision;
         window.dispatchEvent(new Event("nolte:drafts-changed"));
         const timestamp = new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
         draftState.textContent = `Auf diesem Gerät gespeichert · ${timestamp}`;
-        if (!automatic) say("Entwurf ist auf diesem Gerät gespeichert.");
+        if (!restoringDraft && !syncInProgress) backup.schedule();
+        if (!automatic) say("Entwurf ist lokal gespeichert und wird bei Verbindung zusätzlich auf dem Server gesichert.");
     };
     let autoSaveTimer;
     const scheduleAutoSave = () => {
@@ -660,11 +736,17 @@ document.addEventListener("DOMContentLoaded", () => {
     const loadDraft = async draft => {
         if (syncInProgress) return say("Bitte die laufende Übertragung abwarten.");
         await boot;
+        clearTimeout(autoSaveTimer);
+        await backup.pause();
+        backup.reset();
         workTemplateSelect.value = "";
         showWorkTemplate();
         syncCompleted = false;
         localStorage.removeItem(SYNCED_STATE_KEY);
+        const latestLocal = drafts().find(item => item.mobileUuid === draft.mobileUuid);
+        if (latestLocal?.serverRevision > (draft.serverRevision || 0)) draft = {...draft, serverRevision:latestLocal.serverRevision, serverSavedRevision:latestLocal.serverSavedRevision};
         currentDraft = draft;
+        persistedContentRevision = contentRevision;
         report = null;
         hasSignature = false;
         context.clearRect(0, 0, canvas.width, canvas.height);
@@ -672,15 +754,15 @@ document.addEventListener("DOMContentLoaded", () => {
         const ownId = String(draft.employeeId || activeEmployeeId);
         employeeSchedules = {};
         employeeOvernights = draft.employeeOvernights || {};
-        if (draft.employeeDays?.length) {
+        if (draft.employeeSchedules) {
+            employeeSchedules = draft.employeeSchedules;
+        } else if (draft.employeeDays?.length) {
             draft.employeeDays.forEach(item => {
                 const key = String(item.employeeId);
                 employeeSchedules[key] ||= {};
                 employeeSchedules[key][item.date] = item.segments || [];
                 if (item.overnightCount && employeeOvernights[key] === undefined) employeeOvernights[key] = Number(item.overnightCount || 0);
             });
-        } else if (draft.employeeSchedules) {
-            employeeSchedules = draft.employeeSchedules;
         } else {
             employeeSchedules[ownId] = Object.fromEntries((draft.days || [{date: draft.serviceDate, segments: draft.segments || []}]).filter(item => item.date).map(item => [item.date, item.segments || []]));
         }
@@ -731,12 +813,19 @@ document.addEventListener("DOMContentLoaded", () => {
         window.dispatchEvent(new Event("nolte:draft-loaded"));
         window.dispatchEvent(new CustomEvent("nolte:show-view", {detail: "general"}));
         window.nolteStundenbericht?.refreshTimePickers?.();
-        say("Entwurf wurde geladen. Änderungen werden automatisch auf diesem Gerät gespeichert.");
+        if (!restoringDraft && (!draft.serverRevision || draft.mobileRevision > (draft.serverSavedRevision || 0))) backup.schedule();
+        say("Entwurf wurde geladen. Änderungen werden automatisch lokal und bei Verbindung auf dem Server gesichert.");
         form.scrollIntoView({behavior: "smooth"});
     };
-    const newReport = () => {
+    const newReport = async () => {
         if (syncInProgress) return say("Bitte die laufende Übertragung abwarten.");
-        if (!confirm("Einen neuen Bericht beginnen? Nicht gespeicherte Eingaben gehen verloren.")) return;
+        if (!confirm("Einen neuen Bericht beginnen? Der aktuelle Entwurf bleibt unter Berichte verfügbar.")) return;
+        clearTimeout(autoSaveTimer);
+        if ((currentDraft || contentRevision) && (!report || ["draft", "returned"].includes(report.state))) await saveDraftLocally(true);
+        await backup.flush();
+        await backup.pause();
+        backup.reset();
+        startNewReport = true;
         syncCompleted = false;
         localStorage.removeItem(SYNCED_STATE_KEY);
         form.reset();
@@ -751,7 +840,7 @@ document.addEventListener("DOMContentLoaded", () => {
         field("countryRateKey").value = "DE";
         customerName.value = "";
         applyTaskDefaults();
-        currentDraft = null; report = null; hasSignature = false;
+        currentDraft = null; report = null; hasSignature = false; contentRevision = 0; persistedContentRevision = 0;
         draftState.textContent = "";
         context.clearRect(0, 0, canvas.width, canvas.height);
         confirmation.classList.add("d-none");
@@ -760,8 +849,11 @@ document.addEventListener("DOMContentLoaded", () => {
         say("Neuer Bericht gestartet.");
         window.scrollTo({top: 0, behavior: "smooth"});
     };
-    const deleteDraft = draft => {
+    const deleteDraft = async draft => {
         if (syncInProgress) return say("Bitte die laufende Übertragung abwarten.");
+        clearTimeout(autoSaveTimer);
+        await backup.pause();
+        if (currentDraft?.mobileUuid === draft.mobileUuid) backup.reset();
         storeDrafts(drafts().filter(item => item.mobileUuid !== draft.mobileUuid));
         if (currentDraft?.mobileUuid === draft.mobileUuid) {
             form.reset();
@@ -773,7 +865,7 @@ document.addEventListener("DOMContentLoaded", () => {
             }
             days = {[field("serviceDate").value]: []}; employeeSchedules = {[String(activeEmployeeId)]: days}; employeeOvernights = {[String(activeEmployeeId)]: 0}; dayDate.value = field("serviceDate").value; renderDays(); renderEmployeeOvernight();
             field("countryRateKey").value = "DE";
-            currentDraft = null; report = null; hasSignature = false;
+            currentDraft = null; report = null; hasSignature = false; contentRevision = 0; persistedContentRevision = 0;
             context.clearRect(0, 0, canvas.width, canvas.height);
             confirmation.classList.add("d-none"); draftState.textContent = "";
             window.dispatchEvent(new Event("nolte:new-report"));
@@ -788,6 +880,27 @@ document.addEventListener("DOMContentLoaded", () => {
     const loadServerReport = async data => {
         if (syncInProgress) return say("Bitte die laufende Übertragung abwarten.");
         await boot;
+        let local = drafts().find(item => item.mobileUuid === data.mobileUuid);
+        const raw = data.draftPayload || {};
+        const matchesSaved = candidate => candidate && Object.entries(raw).filter(([key]) => key !== "_savedServerRevision").every(([key,value]) => JSON.stringify(candidate[key]) === JSON.stringify(value));
+        if (local && raw._savedServerRevision === data.serverRevision && (matchesSaved(local) || matchesSaved(local.lastBackupAttempt))) {
+            local={...local, serverRevision:data.serverRevision, serverSavedRevision:raw.mobileRevision};
+            try { storeDrafts([...drafts().filter(item => item.mobileUuid !== local.mobileUuid), local]); } catch {}
+        }
+        if (["draft", "returned"].includes(data.state) && local && local.mobileRevision > (local.serverSavedRevision || 0)) {
+            if (local.serverRevision === data.serverRevision || !data.serverRevision) {
+                await loadDraft(local);
+                report=data;
+                window.dispatchEvent(new Event("nolte:report-updated"));
+                backup.schedule();
+                say("Die neueren Eingaben auf diesem Gerät wurden geladen und bleiben gesichert.");
+                return;
+            }
+            // Do not overwrite the only local copy with another device's data.
+            throw Error("Auf diesem Gerät liegen noch eigene Änderungen, auf dem Server eine andere Fassung. Die lokale Kopie bleibt unter Entwürfe auf diesem Gerät verfügbar. Bitte beide Fassungen im Büro abgleichen.");
+        }
+        const editableKeys = "employeeDays employeeSchedules activeEmployeeId taskId taskName customerName partnerId manualCustomerName manualCustomerStreet manualCustomerZip manualCustomerCity manualContactName manualContactPhone manualContactEmail serviceDate countryRateKey serviceLocation serviceLocationName serviceLocationContactName serviceLocationContactPhone machineNumber machineType overnightCount employeeOvernights publicNote workDescription workResult flatRates flatRateIds materials checklist days segments".split(" ");
+        data = {...data, ...Object.fromEntries(editableKeys.filter(key => key in raw).map(key => [key, raw[key]]))};
         // Internal-amendment responses contain canonical members rather than
         // the load endpoint's form-specific employee/day wrappers.
         data = {...data, employeeId: data.employeeId || currentDraft?.employeeId || Number(activeEmployeeId), partnerId: data.partnerId ?? currentDraft?.partnerId};
@@ -831,7 +944,8 @@ document.addEventListener("DOMContentLoaded", () => {
         }
         const draft = {
             ...data,
-            employeeOvernights: employeeOvernightValues,
+            serverSavedRevision:data.mobileRevision,
+            employeeOvernights: raw.employeeOvernights || employeeOvernightValues,
             mobileRevision: data.mobileRevision || 0,
             employeeId: data.employeeId,
             taskId,
@@ -846,22 +960,28 @@ document.addEventListener("DOMContentLoaded", () => {
             materials: data.materials || [],
             checklist: data.checklist || [],
         };
-        await loadDraft(draft);
-        currentDraft.serverRevision = data.serverRevision;
-        await saveDraftLocally(true);
+        restoringDraft = true;
+        try {
+            await loadDraft(draft);
+            currentDraft.serverRevision = data.serverRevision;
+            try { await saveDraftLocally(true); } catch { draftState.textContent="Vom Server geladen; die lokale Sicherung ist gerade nicht verfügbar."; }
+        } finally { restoringDraft = false; }
         report = data;
         window.dispatchEvent(new Event("nolte:report-updated"));
         syncCompleted = !["draft", "returned"].includes(data.state);
+        currentDraft.serverSavedRevision = currentDraft.mobileRevision;
+        try { storeDrafts([...drafts().filter(item => item.mobileUuid !== currentDraft.mobileUuid), currentDraft]); } catch {}
         if (syncCompleted) window.dispatchEvent(new Event("nolte:sync-complete"));
         say("Gespeicherte Berichtsdaten wurden geladen. Änderungen kannst du bearbeiten und erneut synchronisieren.");
     };
-    window.nolteStundenbericht = {drafts, loadDraft, loadServerReport, newReport, deleteDraft, ensureDraft, getCurrentDraftUuid: () => currentDraft?.mobileUuid || null, getCurrentReport: () => report, getCurrentEmployeeId: () => currentDraft?.employeeId || Number(activeEmployeeId)};
+    window.nolteStundenbericht = {drafts, loadDraft, loadServerReport, newReport, deleteDraft, ensureDraft, getCurrentDraftUuid: () => currentDraft?.mobileUuid || null, getCurrentReport: () => report, getCurrentEmployeeId: () => currentDraft?.employeeId || Number(activeEmployeeId), getTaskLabel: taskId => assignmentsById.get(String(taskId))?.customerName || ""};
     if (taskBackLink) taskBackLink.onclick = async event => {
         event.preventDefault();
         if (syncInProgress) return say("Bitte die laufende Übertragung abwarten.", true);
         try {
             clearTimeout(autoSaveTimer);
             if (!syncCompleted) await saveDraftLocally(true);
+            await backup.flush();
             window.location.assign(taskBackLink.href);
         } catch {
             say("Die Eingaben konnten nicht lokal gespeichert werden. Bitte diese Seite nicht schließen.", true);
@@ -874,9 +994,7 @@ document.addEventListener("DOMContentLoaded", () => {
         if (loadReportId) {
             const data = await rpc("/nolte_stundenbericht/api/v1/reports/load", {report_id: Number(loadReportId)});
             if (String(data.taskId) !== entryTaskId) throw Error("Der Bericht gehört nicht zu diesem Einsatzauftrag.");
-            const local = drafts().find(item => item.mobileUuid === data.mobileUuid);
-            if (local) await loadDraft(local);
-            else await loadServerReport(data);
+            await loadServerReport(data);
         } else {
             const local = drafts().filter(item => String(item.taskId) === entryTaskId).at(-1);
             if (local) await loadDraft(local);
@@ -899,6 +1017,8 @@ document.addEventListener("DOMContentLoaded", () => {
             return;
         }
         syncInProgress = true;
+        await backup.pause();
+        backup.reset();
         transferRetry.classList.add("d-none");
         confirmation.classList.add("d-none");
         transferStatus.textContent = "Bericht wird übertragen …";
@@ -934,7 +1054,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 transferRetry.classList.remove("d-none");
                 return;
             }
-            storeDrafts(drafts().filter(item => item.mobileUuid !== active.mobileUuid));
+            storeDrafts([...drafts().filter(item => item.mobileUuid !== active.mobileUuid), {...currentDraft, serverSavedRevision:currentDraft.mobileRevision}]);
             draftState.textContent = "Auf dem Server gespeichert";
             const previewPanel = app.querySelector("[data-pdf-preview]");
             const previewLink = app.querySelector("[data-pdf-link]");
@@ -985,6 +1105,9 @@ document.addEventListener("DOMContentLoaded", () => {
         if (!syncCompleted || syncInProgress || taskClaimInProgress || !report || !signer || !hasSignature) return say("Bericht bitte zuerst übertragen und Name sowie Unterschrift ergänzen.", true);
         try {
             report = await rpc("/nolte_stundenbericht/api/v1/reports/customer-confirm", {mobile_uuid: report.mobileUuid, signer_name: signer, signature: canvas.toDataURL("image/png"), expected_server_revision: report.serverRevision});
+            storeDrafts(drafts().filter(item => item.mobileUuid !== report.mobileUuid));
+            window.dispatchEvent(new Event("nolte:drafts-changed"));
+            window.dispatchEvent(new Event("nolte:server-draft-saved"));
             window.dispatchEvent(new Event("nolte:report-updated"));
             updateCustomerEmailPanel();
             confirmation.classList.add("d-none"); say("Kundenbestätigung gespeichert.");

@@ -38,6 +38,8 @@
                     <field name="state" widget="statusbar" statusbar_visible="draft,awaiting_signature,customer_confirmed,internally_amended,under_review,ready_to_bill,billed"/>
                 </header>
                 <sheet>
+                    <field name="mobile_draft_payload" invisible="1"/>
+                    <div class="alert alert-info" invisible="not mobile_draft_payload">Es liegen automatisch gesicherte App-Eingaben vor. Bitte den Bericht in der App weiterbearbeiten und vor der Unterschrift vollständig übertragen.</div>
                     <field name="correction_pending" invisible="1"/>
                     <div class="alert alert-warning" invisible="not correction_pending">Zur Korrektur freigegeben. Nach der Änderung bitte eine neue Kundenbestätigung einholen. Die vorherige Kundenfassung finden Sie im Verlauf.</div>
                     <div class="alert alert-info" invisible="state != 'under_review' or not is_closed">Der zugehörige Einsatz ist bereits abgeschlossen, abgerechnet oder archiviert. Bitte diesen zuerst in der Planung prüfen und bei Bedarf wieder freigeben, bevor der Bericht zurückgesetzt wird.</div>

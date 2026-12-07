@@ -5,3 +5,5 @@ from . import test_manual_task
 from . import test_expense_country
 
 from . import test_workflow_guards
+
+from . import test_draft_backup

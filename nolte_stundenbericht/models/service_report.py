@@ -29,6 +29,9 @@ class NolteServiceReport(models.Model):
     name = fields.Char(default=lambda self: _("Neu"), required=True, copy=False, readonly=True, tracking=True)
     company_id = fields.Many2one("res.company", required=True, default=lambda self: self.env.company, index=True)
     owner_user_id = fields.Many2one("res.users", string="Verantwortlicher Benutzer", required=True, default=lambda self: self.env.user, index=True, readonly=True)
+    mobile_draft_payload = fields.Json(string="Automatische Entwurfsicherung", copy=False, readonly=True)
+    mobile_draft_revision = fields.Integer(default=0, copy=False, readonly=True)
+
     task_id = fields.Many2one("project.task", string="Aufgabe / Einsatzauftrag", index=True, domain="[('project_id', '!=', False)]")
     project_id = fields.Many2one(related="task_id.project_id", store=True, index=True)
     sale_order_id = fields.Many2one("sale.order", string="Auftrag", index=True)

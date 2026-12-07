@@ -1,4 +1,5 @@
 import re
+import json
 from uuid import uuid4
 from markupsafe import Markup, escape
 
@@ -35,7 +36,7 @@ class NolteStundenberichtApiV1(http.Controller):
         tasks = candidates.filtered(lambda task: not task._nolte_closed_for_mobile(by_task.get(task, reports.browse())))
         return tasks.sorted(lambda task: (task.write_date, task.id), reverse=True)
 
-    def _claim_task(self, task_id):
+    def _claim_task(self, task_id, resume=False):
         employee = self._employee_for_request()
         user = request.env.user
         if not user.has_group("nolte_stundenbericht.group_stundenbericht_user") or not employee.active or employee.company_id != request.env.company:
@@ -61,13 +62,13 @@ class NolteStundenberichtApiV1(http.Controller):
             request.env["project.task"].browse(task.id).check_access("read")
         prepared = request.env["nolte.service.report"].search([
             ("task_id", "=", task.id), ("owner_user_id", "=", user.id),
-            ("planning_draft", "=", True), ("state", "=", "draft"), ("is_closed", "=", False),
-        ], limit=1)
+            ("state", "in", ["draft", "returned"]), ("is_closed", "=", False),
+        ] + ([] if resume else [("planning_draft", "=", True)]), order="write_date desc, id desc", limit=1)
         return task, prepared
 
     @http.route("/nolte_stundenbericht/api/v1/tasks/claim", type="jsonrpc", auth="user", methods=["POST"])
-    def claim_task(self, task_id):
-        task, prepared = self._claim_task(task_id)
+    def claim_task(self, task_id, resume=True):
+        task, prepared = self._claim_task(task_id, resume=bool(resume))
         return {"taskId": task.id, "reportId": prepared.id or False}
 
     @http.route("/nolte_stundenbericht/api/v1/reports/archive", type="jsonrpc", auth="user", methods=["POST"])
@@ -383,17 +384,83 @@ class NolteStundenberichtApiV1(http.Controller):
             "workTemplates": self._work_templates(),
         }
 
+    @http.route("/nolte_stundenbericht/api/v1/reports/save-draft", type="jsonrpc", auth="user", methods=["POST"])
+    def save_draft(self, payload):
+        """Back up incomplete input without creating billable time segments."""
+        employee = self._employee_for_request()
+        if not request.env.user.has_group("nolte_stundenbericht.group_stundenbericht_user"):
+            raise AccessError(request.env._("Keine Berechtigung für Stundenbericht-Entwürfe."))
+        if not isinstance(payload, dict) or not isinstance(payload.get("mobileUuid"), str) or not 1 <= len(payload["mobileUuid"]) <= 100:
+            raise UserError(request.env._("Die Entwurfskennung fehlt oder ist ungültig."))
+        if payload.get("employeeId") and int(payload["employeeId"]) != employee.id:
+            raise AccessError(request.env._("Die lokale Sicherung gehört zu einem anderen angemeldeten Mitarbeiter."))
+        # Never accept mail URLs, confirmation flags or other server metadata.
+        keys = {"mobileUuid", "mobileRevision", "employeeId", "employeeIds", "employeeDays", "employeeSchedules", "activeEmployeeId", "taskId", "taskName", "customerName", "partnerId", "manualCustomerName", "manualCustomerStreet", "manualCustomerZip", "manualCustomerCity", "manualContactName", "manualContactPhone", "manualContactEmail", "serviceDate", "countryRateKey", "serviceLocation", "serviceLocationName", "serviceLocationContactName", "serviceLocationContactPhone", "machineNumber", "machineType", "overnightCount", "employeeOvernights", "publicNote", "workDescription", "workResult", "flatRates", "flatRateIds", "materials", "checklist", "days", "segments"}
+        draft = {key: value for key, value in payload.items() if key in keys}
+        try:
+            encoded = json.dumps(draft, allow_nan=False)
+            revision = int(draft.get("mobileRevision") or 0)
+        except (ValueError, TypeError, OverflowError) as error:
+            raise UserError(request.env._("Die Entwurfsdaten sind ungültig.")) from error
+        if len(encoded.encode("utf-8")) > 1024 * 1024 or revision <= 0:
+            raise UserError(request.env._("Die Entwurfsicherung ist zu groß oder hat keine gültige Version."))
+        request.env.cr.execute("SELECT pg_advisory_xact_lock(hashtext(%s), hashtext(%s))", ["nolte.service.report.upsert", draft["mobileUuid"]])
+        model = request.env["nolte.service.report"]
+        existing = model.sudo().search([("mobile_uuid", "=", draft["mobileUuid"])], limit=1)
+        report = existing.with_env(request.env)
+        if report:
+            report.check_access("write")
+            report._lock_customer_confirmation()
+            if report.company_id != request.env.company or report.is_closed or report.state not in ("draft", "returned"):
+                raise UserError(request.env._("Dieser Bericht ist nicht mehr als offener Entwurf bearbeitbar. Bitte die aktuelle Fassung laden."))
+            if revision == report.mobile_draft_revision and draft == {key: value for key, value in (report.mobile_draft_payload or {}).items() if key != "_savedServerRevision"}:
+                return {"id": report.id, "mobileUuid": report.mobile_uuid, "serverRevision": report.server_revision}
+            if revision <= max(report.mobile_draft_revision, report.mobile_revision):
+                raise UserError(request.env._("Auf dem Server liegt eine neuere Fassung. Bitte die aktuelle Fassung laden; die lokale Sicherung bleibt erhalten."))
+            if payload.get("serverRevision") is None or int(payload["serverRevision"]) != report.server_revision:
+                raise UserError(request.env._("Der Bericht wurde auf einem anderen Gerät oder im Büro geändert. Bitte die aktuelle Fassung laden; die lokale Sicherung bleibt erhalten."))
+        task = request.env["project.task"]
+        if draft.get("taskId"):
+            task, prepared = self._claim_task(int(draft["taskId"]))
+            if not report and prepared and prepared.mobile_uuid != draft["mobileUuid"]:
+                raise UserError(request.env._("Für diesen Auftrag ist bereits ein Bericht vorbereitet. Bitte diesen über Weiterbearbeiten öffnen. Die lokale Sicherung bleibt erhalten."))
+        partner = request.env["res.partner"].browse(int(draft["partnerId"])).exists() if draft.get("partnerId") else request.env["res.partner"]
+        if partner:
+            partner.check_access("read")
+            if partner.company_id and partner.company_id != request.env.company:
+                raise AccessError(request.env._("Der Kunde gehört zu einem anderen Unternehmen."))
+        if not report:
+            try:
+                day = fields.Date.to_date(draft.get("serviceDate")) or fields.Date.context_today(model)
+            except (ValueError, TypeError):
+                day = fields.Date.context_today(model)
+            report = model.create({"mobile_uuid": draft["mobileUuid"], "owner_user_id": request.env.user.id,
+                "company_id": request.env.company.id, "service_date": day, "task_id": task.id or False,
+                "partner_id": partner.id or task._nolte_customer().id or False,
+                "manual_customer_name": str(draft.get("manualCustomerName") or "")[:512],
+                "planning_draft": False,
+                "employee_assignment_ids": [(0, 0, {"employee_id": employee.id})]})
+        draft["_savedServerRevision"] = report.server_revision + 1
+        report.write({"mobile_draft_payload": draft, "mobile_draft_revision": revision,
+            "planning_draft": False, "server_revision": report.server_revision + 1})
+        return {"id": report.id, "mobileUuid": report.mobile_uuid, "serverRevision": report.server_revision}
+
     @http.route("/nolte_stundenbericht/api/v1/reports/recent", type="jsonrpc", auth="user", methods=["POST"])
     def recent_reports(self):
         employee = self._employee_for_request()
-        reports = request.env["nolte.service.report"].search(
-            ["|", ("member_ids.employee_id", "=", employee.id), ("employee_assignment_ids.employee_id", "=", employee.id), ("is_closed", "=", False)], order="service_date desc, id desc", limit=100
-        )
+        model = request.env["nolte.service.report"]
+        domain = ["|", "|", ("owner_user_id", "=", request.env.user.id), ("member_ids.employee_id", "=", employee.id), ("employee_assignment_ids.employee_id", "=", employee.id), ("is_closed", "=", False)]
+        opened = model.search(domain + [("state", "in", ["draft", "returned"])], order="write_date desc, id desc")
+        reports = opened | model.search(domain + [("state", "not in", ["draft", "returned"])], order="write_date desc, id desc", limit=100)
         return [{
             "id": report.id,
             "number": report.name,
+            "mobileUuid": report.mobile_uuid,
+            "updatedAt": fields.Datetime.to_string(report.write_date),
+            "taskName": report.task_id.display_name or "",
+            "isOpen": report.state in ("draft", "returned"),
             "date": fields.Date.to_string(report.display_service_date) or "Termin offen",
-            "customer": report.partner_id.display_name or report.manual_customer_name or report.task_id.display_name or "–",
+            "customer": report.partner_id.display_name or (report.mobile_draft_payload or {}).get("customerName") or (report.mobile_draft_payload or {}).get("manualCustomerName") or report.manual_customer_name or report.task_id.display_name or "–",
             "state": dict(report._fields["state"].selection).get(report.state, report.state),
             "canLoadData": report.state in ("draft", "returned"),
             "canResumeSignatureEmail": report.can_resume_signature_email,
@@ -407,7 +474,7 @@ class NolteStundenberichtApiV1(http.Controller):
         employee = self._employee_for_request()
         report = request.env["nolte.service.report"].search([
             ("id", "=", int(report_id)),
-            "|", ("member_ids.employee_id", "=", employee.id), ("employee_assignment_ids.employee_id", "=", employee.id),
+            "|", "|", ("owner_user_id", "=", request.env.user.id), ("member_ids.employee_id", "=", employee.id), ("employee_assignment_ids.employee_id", "=", employee.id),
         ], limit=1)
         if not report:
             raise AccessError(request.env._("Dieser Bericht ist für Sie nicht verfügbar."))
@@ -416,6 +483,8 @@ class NolteStundenberichtApiV1(http.Controller):
         if report.state not in ("draft", "returned"):
             raise UserError(request.env._("Nur Entwürfe und zur Korrektur zurückgegebene Berichte können in die Eingabemaske geladen werden. Für diesen Bericht bitte die PDF-Vorschau öffnen."))
         data = self._serialize(report)
+        data["draftPayload"] = report.mobile_draft_payload or {}
+        data["mobileRevision"] = max(report.mobile_revision, report.mobile_draft_revision)
         task = report.task_id
         customer = report.partner_id or (task._nolte_customer().commercial_partner_id if task else request.env["res.partner"])
         contact = (task.nolte_service_contact_id or (task._nolte_customer() if task and task._nolte_customer() != customer else request.env["res.partner"])) if task else request.env["res.partner"]
@@ -593,6 +662,11 @@ class NolteStundenberichtApiV1(http.Controller):
         expected_server_revision = payload.get("serverRevision")
         if report and expected_server_revision is not None and int(expected_server_revision) != report.server_revision:
             raise UserError(request.env._("Der Bericht wurde auf dem Server geändert. Bitte zuerst die aktuelle Fassung laden."))
+
+        # Release the pending-input guard only inside this validated transfer.
+        # Any later validation failure rolls this back with the entire request.
+        if report and report.mobile_draft_payload:
+            report.write({"mobile_draft_payload": False, "mobile_draft_revision": 0})
 
         allowed = {
             "planning_draft": False,
@@ -801,6 +875,7 @@ class NolteStundenberichtApiV1(http.Controller):
         if "flatRateIds" in payload:
             report._sync_flat_rates(payload["flatRateIds"])
         self._ensure_manual_service_task(report, allowed_employees)
+        report.write({"mobile_draft_payload": False, "mobile_draft_revision": 0})
         # A synced draft means the technician has started the field work.
         self._move_task_to_stage(report.task_id, "In Durchführung")
         return self._serialize(report)
