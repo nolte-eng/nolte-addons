@@ -962,3 +962,45 @@ class TestManualTask(TransactionCase):
         self.assertFalse(member.exists())
         self.assertTrue(source.exists())
         self.assertEqual(report.employee_assignment_ids.employee_id, self.employee)
+
+    def test_private_task_cannot_be_linked_to_service_report(self):
+        from odoo.exceptions import ValidationError
+        private = self.env['project.task'].create({'name': 'Personal task', 'user_ids': [Command.set(self.tech.ids)]})
+        report = self._shared_report(self._shared_task())
+        original = report.task_id
+        for context in ({}, {'nolte_shared_sync': True}, {'install_mode': True}):
+            with self.assertRaisesRegex(ValidationError, 'Private Aufgaben'), self.cr.savepoint():
+                report.with_context(**context).write({'task_id': private.id})
+            with self.assertRaisesRegex(ValidationError, 'Private Aufgaben'), self.cr.savepoint():
+                self.env['nolte.service.report'].with_context(**context).create({'task_id': private.id, 'owner_user_id': self.tech.id})
+        self.assertEqual(report.task_id, original)
+        with self.assertRaisesRegex(ValidationError, 'Private Aufgaben'), self.cr.savepoint():
+            report.with_user(self.tech).write({'task_id': private.id})
+        self.assertIn('project_id', report._fields['task_id'].domain)
+        private.with_user(self.tech).check_access('read')
+        private.with_context(nolte_skip_report_preparation=True).write({'project_id': self.project.id})
+        report.write({'task_id': private.id})
+        self.assertEqual(report.task_id, private)
+
+    def test_linked_task_cannot_become_private_but_unlinked_tasks_can(self):
+        from odoo.exceptions import ValidationError
+        task = self._shared_task()
+        report = self._shared_report(task)
+        for context in ({}, {'nolte_shared_sync': True}, {'install_mode': True}):
+            with self.assertRaisesRegex(ValidationError, 'Projekt zugeordnet'), self.cr.savepoint():
+                task.with_context(**context).write({'project_id': False})
+        self.assertEqual(task.project_id, self.project)
+        report.write({'task_id': False})
+        task.write({'project_id': False})
+        self.assertFalse(task.project_id)
+
+    def test_linked_task_project_company_must_match_report(self):
+        from odoo.exceptions import ValidationError
+        task = self._shared_task()
+        report = self._shared_report(task)
+        with patch.object(type(self.env['payment.provider']), 'copy', return_value=self.env['payment.provider']):
+            other = self.env['res.company'].create({'name': 'Private task guard company'})
+        project = self.env['project.project'].create({'name': 'Other company project', 'company_id': other.id})
+        with self.assertRaises(ValidationError), self.cr.savepoint():
+            task.write({'project_id': project.id})
+        self.assertEqual(task.project_id, self.project)

@@ -1,6 +1,6 @@
 """Shared service master data for both intake paths; signed evidence is separate."""
 from odoo import _, api, models, fields, Command
-from odoo.exceptions import AccessError, UserError
+from odoo.exceptions import AccessError, UserError, ValidationError
 
 
 SHARED = {
@@ -44,6 +44,18 @@ def changes(source, before, target, mapping):
 
 class ServiceTask(models.Model):
     _inherit = 'project.task'
+
+    @api.constrains('project_id', 'company_id')
+    def _check_linked_report_project(self):
+        for task in self.sorted('id'):
+            # Native task writes hold this row lock too. Report attachment
+            # takes it before validating, so the two operations serialize.
+            task._nolte_lock_shared_data()
+            reports = self.env['nolte.service.report'].sudo().search([('task_id', '=', task.id)])
+            if reports and not task.project_id:
+                raise ValidationError(_('Diese Aufgabe ist mit einem Einsatzbericht verknüpft und muss einem Projekt zugeordnet bleiben. Bitte das Projekt Aussendienst verwenden.'))
+            if task.company_id and any(report.company_id != task.company_id for report in reports):
+                raise ValidationError(_('Das Projekt der Aufgabe und der Einsatzbericht müssen zum selben Unternehmen gehören.'))
 
     def _nolte_lock_shared_data(self):
         self.ensure_one()
@@ -163,6 +175,20 @@ class ServiceTask(models.Model):
 
 class ServiceReport(models.Model):
     _inherit = 'nolte.service.report'
+
+    @api.constrains('task_id', 'company_id')
+    def _check_task_project(self):
+        for report in self.sorted('id'):
+            task = report.task_id
+            if not task:
+                continue
+            task.check_access('read')
+            task._nolte_lock_shared_data()
+            task.invalidate_recordset(['project_id', 'company_id'])
+            if not task.project_id:
+                raise ValidationError(_('Private Aufgaben ohne Projekt können keinem Einsatzbericht zugeordnet werden. Bitte die Aufgabe zuerst dem Projekt Aussendienst zuordnen.'))
+            if task.company_id and task.company_id != report.company_id:
+                raise ValidationError(_('Das Projekt der Aufgabe und der Einsatzbericht müssen zum selben Unternehmen gehören.'))
 
     def copy(self, default=None):
         """A duplicated report is a new service visit with its own planning."""

@@ -118,3 +118,9 @@ Die Transaktionstests `TestOnlineSignature` prüfen eingefrorene Inhalte,
 Widerruf, Ablauf, Einmaligkeit, PDF-Erzeugung und eingeschränkte Einstellungen.
 Sie gehören ausschließlich auf eine Testdatenbank. Ein bestandener Test der
 Mailwarteschlange bestätigt keine Zustellung durch den externen Mailanbieter.
+
+Einem Einsatzbericht können nur Aufgaben mit Projekt zugeordnet werden.
+Private Aufgaben bleiben für persönliche Arbeit verfügbar; die Zuordnung zum
+Einsatzbericht verlangt zuerst ein Projekt, normalerweise **Aussendienst**.
+Bei verknüpften Aufgaben kann das Projekt nicht entfernt werden. Die Prüfung
+gilt auch für Importe und direkte Schnittstellenaufrufe.
