@@ -340,7 +340,7 @@ document.addEventListener("DOMContentLoaded", () => {
     window.addEventListener("online", online);
     window.addEventListener("offline", online);
     document.head.insertAdjacentHTML("beforeend", '<link rel="manifest" href="/nolte_stundenbericht/manifest.webmanifest">');
-    if ("serviceWorker" in navigator) navigator.serviceWorker.register("/nolte_stundenbericht/service-worker.js?v=60", {scope: "/"}).catch(() => null);
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("/nolte_stundenbericht/service-worker.js?v=61", {scope: "/"}).catch(() => null);
     const boot = rpc("/nolte_stundenbericht/api/v1/bootstrap", entryTaskId ? {task_id: entryTaskId} : {}).catch(error => {
         let cached;
         try { cached=JSON.parse(localStorage.getItem("nolte-stundenbericht-bootstrap-v1") || "null"); } catch {}
@@ -606,7 +606,22 @@ document.addEventListener("DOMContentLoaded", () => {
     };
     employeeOvernightInput.addEventListener("input", () => { employeeOvernights[activeEmployeeId] = Math.max(0, Math.floor(Number(employeeOvernightInput.value || 0))); renderTimeTable(); scheduleAutoSave(); });
     dayDate.addEventListener("change", () => { if (!days[dayDate.value]) days[dayDate.value] = []; renderDays(); scheduleAutoSave(); });
-    app.querySelector("[data-day-add]").onclick = () => { const next = new Date(`${dayDate.value || field("serviceDate").value}T12:00:00`); if (Number.isNaN(next.valueOf())) return; do { next.setDate(next.getDate() + 1); } while (days[next.toISOString().slice(0, 10)]); dayDate.value = next.toISOString().slice(0, 10); days[dayDate.value] = []; renderDays(); scheduleAutoSave(); };
+    app.querySelector("[data-day-add]").onclick = () => {
+        const selected = dayDate.value || field("serviceDate").value;
+        const next = new Date(`${selected}T12:00:00Z`);
+        if (Number.isNaN(next.valueOf()) || next.toISOString().slice(0, 10) !== selected) return;
+        let date = selected;
+        // Reuse an empty selected day (including blank time rows). Advance
+        // only past days that already contain input, without changing it.
+        while ((days[date] || []).some(segment => segment.start || segment.end || Number(segment.kilometers))) {
+            next.setUTCDate(next.getUTCDate() + 1);
+            date = next.toISOString().slice(0, 10);
+        }
+        days[date] ||= [];
+        dayDate.value = date;
+        renderDays();
+        scheduleAutoSave();
+    };
     days[dayDate.value] = days[dayDate.value] || []; renderDays();
     const buildDraftNow = bootstrap => {
         const task = field("taskId").selectedOptions[0];
