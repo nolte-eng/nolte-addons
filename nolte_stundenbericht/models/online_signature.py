@@ -235,6 +235,7 @@ class ServiceReport(models.Model):
         actor = self.env.user
         report = self.sudo()
         report._lock_customer_confirmation()
+        report._check_material_consumption_complete()
         if report.mobile_draft_payload:
             raise UserError(_("Es liegen automatisch gesicherte Eingaben vor. Bitte den Bericht in der App weiterbearbeiten und vor der Unterschrift vollständig übertragen."))
         if report.state not in ("draft", "returned"):
@@ -368,6 +369,7 @@ class ServiceReport(models.Model):
         self._lock_customer_confirmation()
         if self.mobile_draft_payload:
             raise UserError(_("Bitte die automatisch gesicherten Eingaben zuerst in der App prüfen und vollständig übertragen."))
+        self._check_material_consumption_complete()
         allowed = ("awaiting_signature",) if frozen else ("draft", "returned")
         if self.state not in allowed:
             raise UserError(_("Der Bericht wurde bereits bestätigt oder geändert."))

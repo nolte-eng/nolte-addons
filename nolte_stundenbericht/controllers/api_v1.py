@@ -182,6 +182,7 @@ class NolteStundenberichtApiV1(http.Controller):
             "serviceDate": fields.Date.to_string(report.service_date),
             "taskId": report.task_id.id or False,
             "taskName": report.task_id.display_name or "",
+            "saleOrderId": report.sale_order_id.id or False,
             "customerName": report.partner_id.display_name or report.manual_customer_name or "",
             "previewPdfUrl": "/nolte_stundenbericht/reports/preview/%s/pdf?v=%s" % (report.mobile_uuid, report.server_revision),
             "previewHtmlUrl": "/nolte_stundenbericht/reports/preview/%s/html?v=%s" % (report.mobile_uuid, report.server_revision),
@@ -221,6 +222,9 @@ class NolteStundenberichtApiV1(http.Controller):
                 "quantity": material.quantity,
                 "unit": material.unit or "",
                 "note": material.note or "",
+                "sourceSaleLineId": material.source_sale_line_id.id or False,
+                "suppliedQuantity": material.supplied_quantity,
+                "consumptionRecorded": material.consumption_recorded,
             } for material in report.material_ids],
             "checklist": [{
                 "checklistUuid": item.mobile_uuid,
@@ -383,6 +387,48 @@ class NolteStundenberichtApiV1(http.Controller):
             "assignments": [task_values(task) for task in tasks],
             "workTemplates": self._work_templates(),
         }
+
+    @http.route("/nolte_stundenbericht/api/v1/reports/supplied-materials", type="jsonrpc", auth="user", methods=["POST"])
+    def supplied_materials(self, mobile_uuid=None, task_id=None):
+        self._employee_for_request()
+        if not request.env.user.has_group("nolte_stundenbericht.group_stundenbericht_user"):
+            raise AccessError(request.env._("Keine Berechtigung für Einsatzmaterial."))
+        report=request.env["nolte.service.report"]
+        if mobile_uuid:
+            found=report.sudo().search([("mobile_uuid","=",mobile_uuid)],limit=1)
+            if found:
+                report=found.with_env(request.env)
+                report.check_access("read")
+                if report.company_id != request.env.company:
+                    raise AccessError(request.env._("Der Bericht gehört zu einem anderen Unternehmen."))
+        task=report.task_id
+        if task_id:
+            available=self._available_tasks().filtered(lambda item:item.id==int(task_id))
+            if not available:
+                raise AccessError(request.env._("Dieser Einsatzauftrag ist nicht verfügbar."))
+            if report and report.task_id and report.task_id!=available:
+                raise UserError(request.env._("Bericht und ausgewählter Einsatzauftrag stimmen nicht überein."))
+            task=available
+        order=(report.sale_order_id.sudo() if report and report.sale_order_id else
+               task.sudo().sale_order_id if task and "sale_order_id" in task._fields else request.env["sale.order"].sudo())
+        if not order:
+            return {"orderId":False,"orderName":"","lines":[]}
+        customer=report.partner_id if report else task.sudo()._nolte_customer()
+        if order.company_id!=request.env.company or (customer and customer.commercial_partner_id!=order.partner_id.commercial_partner_id):
+            raise AccessError(request.env._("Der Auftrag passt nicht zum Kunden oder Unternehmen des Einsatzberichts."))
+        current=report.material_ids.sudo() if report else request.env["nolte.service.report.material"].sudo()
+        entries=[];section=""
+        all_materials=request.env["nolte.service.report.material"].sudo().search([("source_sale_line_id.order_id","=",order.id),("consumption_recorded","=",True)])
+        for line in order.order_line.sorted(lambda row:(row.sequence,row.id)):
+            if line.display_type=="line_section": section=line.name
+            if line.display_type or not line.product_id or line.product_id.type=="service": continue
+            own=current.filtered(lambda row:row.source_sale_line_id==line)[:1]
+            if line.qty_delivered<=0 and not own: continue
+            others=all_materials.filtered(lambda row:row.source_sale_line_id==line and row.report_id!=report)
+            entries.append({"sourceSaleLineId":line.id,"productId":line.product_id.id,"name":line.name,
+                "section":section,"unit":line.product_uom_id.name,"suppliedQuantity":max(line.qty_delivered,own.supplied_quantity if own else 0),
+                "consumedElsewhere":sum(others.mapped("quantity"))})
+        return {"orderId":order.id,"orderName":order.name,"lines":entries}
 
     @http.route("/nolte_stundenbericht/api/v1/reports/save-draft", type="jsonrpc", auth="user", methods=["POST"])
     def save_draft(self, payload):
@@ -727,7 +773,8 @@ class NolteStundenberichtApiV1(http.Controller):
             partner.check_access("read")
             if partner.company_id and partner.company_id != request.env.company:
                 raise AccessError(request.env._("Der ausgewählte Kunde gehört zu einem anderen Unternehmen."))
-        sale_order = task.sale_order_id if task and "sale_order_id" in task._fields else request.env["sale.order"]
+        sale_order = (report.sale_order_id if report and report.task_id == task and report.sale_order_id else
+                      task.sale_order_id if task and "sale_order_id" in task._fields else request.env["sale.order"])
         task_partner = task._nolte_customer()
         allowed.update({
             "task_id": task.id or False,
@@ -846,31 +893,7 @@ class NolteStundenberichtApiV1(http.Controller):
                     "report_id": report.id, "employee_id": target_employee.id,
                 })
         report._discard_empty_planning_days()
-        materials = payload.get("materials") or []
-        if not isinstance(materials, list):
-            raise UserError(request.env._("Die Materialliste ist ungültig."))
-        existing_materials = {material.mobile_uuid: material for material in report.material_ids}
-        received_material_uuids = set()
-        for sequence, item in enumerate(materials, start=1):
-            if not isinstance(item, dict) or not str(item.get("name") or "").strip():
-                raise UserError(request.env._("Jede Materialzeile benötigt eine Bezeichnung."))
-            material_uuid = str(item.get("materialUuid") or "").strip()
-            if not material_uuid:
-                raise UserError(request.env._("Die Materialkennung fehlt."))
-            received_material_uuids.add(material_uuid)
-            values = {
-                "name": str(item["name"]).strip(),
-                "product_id": int(item["productId"]) if item.get("productId") else False,
-                "quantity": float(item.get("quantity") or 0.0),
-                "unit": str(item.get("unit") or "Stk.").strip(),
-                "note": str(item.get("note") or "").strip() or False,
-                "sequence": sequence,
-            }
-            if material_uuid in existing_materials:
-                existing_materials[material_uuid].write(values)
-            else:
-                request.env["nolte.service.report.material"].create({"report_id": report.id, "mobile_uuid": material_uuid, **values})
-        report.material_ids.filtered(lambda material: material.mobile_uuid not in received_material_uuids).unlink()
+        report._sync_report_materials(payload.get("materials") or [])
         self._sync_checklist(report, payload.get("checklist") or [])
         if "flatRateIds" in payload:
             report._sync_flat_rates(payload["flatRateIds"])

@@ -11,3 +11,5 @@ from . import ir_actions_report
 
 from . import service_data_sync
 from . import service_calendar
+
+from . import material_consumption

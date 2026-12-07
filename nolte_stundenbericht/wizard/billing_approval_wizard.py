@@ -11,11 +11,27 @@ class NolteBillingApprovalWizard(models.TransientModel):
     combined_preview = fields.Json(readonly=True)
     line_ids = fields.One2many("nolte.service.report.billing.wizard.line", "wizard_id", string="Freigaben")
 
+    material_only = fields.Boolean(readonly=True)
+    material_fingerprint = fields.Char(readonly=True)
+    material_line_ids = fields.One2many('nolte.service.report.billing.material.line', 'wizard_id', readonly=True)
+
     @api.model
     def default_get(self, fields_list):
         values = super().default_get(fields_list)
         report = self.env["nolte.service.report"].browse(self.env.context.get("active_id")).exists()
         if not report:
+            return values
+        if self.env.context.get('material_only'):
+            report.check_access('write')
+            order = report.sale_order_id
+            order.check_access('write')
+            if (not self.env.su and not self.env.user.has_group('nolte_stundenbericht.group_stundenbericht_approver')) or not order:
+                raise UserError(_('Für den Materialabgleich sind Prüferrechte und ein Verkaufsauftrag erforderlich.'))
+            values.update({'report_id':report.id, 'material_only':True,
+                'material_fingerprint':order._nolte_material_fingerprint(),
+                'material_line_ids':[(0,0,{'name':entry['line'].name, 'unit':entry['line'].product_uom_id.name,
+                    'quoted':entry['quoted'], 'supplied':entry['supplied'], 'consumed':entry['used'],
+                    'remaining':entry['remaining']}) for entry in order._nolte_material_review_data()]})
             return values
         if report.state != "under_review" or any(member.billing_state != "preview" for member in report.member_ids):
             raise UserError(_("Der Bericht benötigt zuerst eine vollständige Abrechnungsvorschau und Büroprüfung."))
@@ -44,6 +60,10 @@ class NolteBillingApprovalWizard(models.TransientModel):
 
     def action_approve(self):
         self.ensure_one()
+        if self.material_only:
+            self.report_id.check_access('write')
+            self.report_id.sale_order_id._nolte_approve_material_review(self.material_fingerprint)
+            return {'type':'ir.actions.act_window_close'}
         if self.report_ids:
             return self._approve_combined()
         quantities = {}
@@ -134,3 +154,15 @@ class NolteBillingApprovalWizardLine(models.TransientModel):
     kilometers = fields.Float(string="Kilometer")
     overnights = fields.Float(string="Übernachtungen")
     allowance_days = fields.Float(string="Auslöse-Tage")
+
+
+class NolteBillingMaterialLine(models.TransientModel):
+    _name = 'nolte.service.report.billing.material.line'
+    _description = 'Materialabgleich Vorschau'
+    wizard_id = fields.Many2one('nolte.service.report.billing.wizard', ondelete='cascade')
+    name = fields.Char(string='Artikel', readonly=True)
+    unit = fields.Char(string='Einheit', readonly=True)
+    quoted = fields.Float(string='Ursprünglich angeboten', readonly=True)
+    supplied = fields.Float(string='Mitgeliefert', readonly=True)
+    consumed = fields.Float(string='Verbraucht gesamt', readonly=True)
+    remaining = fields.Float(string='Unverbraucht', readonly=True)

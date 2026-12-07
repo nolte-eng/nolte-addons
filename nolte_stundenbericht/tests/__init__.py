@@ -7,3 +7,5 @@ from . import test_expense_country
 from . import test_workflow_guards
 
 from . import test_draft_backup
+
+from . import test_material_consumption

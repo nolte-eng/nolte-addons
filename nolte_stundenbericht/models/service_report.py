@@ -529,7 +529,7 @@ class NolteServiceReport(models.Model):
                 "kilometers": total_outbound_km + total_return_km,
                 "overnightCount": total_overnights,
             },
-            "materials": [{"name": item.name, "quantity": item.quantity, "unit": item.unit or "", "note": item.note or ""} for item in self.material_ids],
+            "materials": [{"name": item.name, "quantity": item.quantity, "unit": item.unit or "", "note": item.note or ""} for item in self.material_ids if not item.source_sale_line_id or item.quantity > 0],
             "checklist": [{"name": item.name, "checked": item.checked, "note": item.note or ""} for item in self.checklist_ids.filtered(lambda item: item.visibility == "customer")],
         }
 
@@ -1106,10 +1106,16 @@ class NolteServiceReport(models.Model):
         if recovery and (order.state not in ("draft", "sent") or order.invoice_ids):
             raise UserError(_("Material kann nur in einem unverrechneten Angebotsentwurf nachgetragen werden."))
         pending = self.material_ids.filtered(lambda item: not item.sale_line_id)
-        if recovery and pending.product_id & order.order_line.product_id:
+        if recovery and pending.filtered(lambda item: not item.source_sale_line_id).product_id & order.order_line.product_id:
             raise UserError(_("Ein nachzutragender Artikel steht bereits im Angebot. Bitte die Positionen vor einer Übernahme prüfen."))
         lines = self.env["sale.order.line"].with_company(self.company_id)
+        self._check_material_consumption_complete()
         for item in pending:
+            if item.source_sale_line_id:
+                if item.source_sale_line_id.order_id != order:
+                    raise UserError(_("Die Materialzuordnung gehört zu einem anderen Auftrag."))
+                item.sale_line_id = item.source_sale_line_id
+                continue
             product = item.product_id
             if not product or not product.active or not product.sale_ok or (product.company_id and product.company_id != self.company_id):
                 raise UserError(_("Bitte für „%s“ im Material des Stundenberichts einen gültigen Verkaufsartikel hinterlegen.") % item.name)

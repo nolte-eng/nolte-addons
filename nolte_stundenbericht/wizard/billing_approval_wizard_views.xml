@@ -4,7 +4,7 @@
         <field name="model">nolte.service.report.billing.wizard</field>
         <field name="arch" type="xml">
             <form string="Abrechnung prüfen und an Verkauf übergeben">
-                <group>
+                <field name="material_only" invisible="1"/><field name="material_fingerprint" invisible="1"/><group>
                     <field name="report_id" invisible="report_ids"/>
                     <field name="report_ids" widget="many2many_tags" invisible="not report_ids"/>
                 </group>
@@ -13,8 +13,8 @@
                     Zum Verschieben der Auslöse die bisherige Zeile auf 0 und die gewünschte Zeile desselben Mitarbeiters und Tages auf 1 setzen.
                     Die Übergabe erstellt oder ergänzt je Bericht einen eigenen Verkaufsauftrag.
                 </div>
-                <div class="alert alert-info" role="alert"><strong>Prüfen vor Freigabe:</strong> Links stehen die berechneten Mengen. Die berechneten Stunden und Mengen können in der Freigabe reduziert werden; die Originalzeiten bleiben unverändert. Ein gesperrter Verkaufsauftrag wird für die Übernahme vorübergehend entsperrt und danach wieder gesperrt. Dafür sind Verkaufs-Schreibrechte erforderlich.</div>
-                <field name="line_ids">
+                <div class="alert alert-info" role="alert" invisible="material_only"><strong>Prüfen vor Freigabe:</strong> Links stehen die berechneten Mengen. Die berechneten Stunden und Mengen können in der Freigabe reduziert werden; die Originalzeiten bleiben unverändert. Ein gesperrter Verkaufsauftrag wird für die Übernahme vorübergehend entsperrt und danach wieder gesperrt. Dafür sind Verkaufs-Schreibrechte erforderlich.</div>
+                <field name="line_ids" invisible="material_only">
                     <list editable="bottom" create="false" delete="false">
                         <field name="member_id" column_invisible="True"/>
                         <field name="report_id" column_invisible="not parent.report_ids"/>
@@ -32,9 +32,11 @@
                         <field name="calculated_allowance_days"/><field name="allowance_days" string="Freigabe Auslöse-Tage"/>
                     </list>
                 </field>
+                <div class="alert alert-info" invisible="not material_only">Freigabe für den gesamten Auftrag: Die angebotenen Materialmengen werden auf den gemeldeten Verbrauch gesetzt. Vereinbarte Preise bleiben erhalten. Unverbrauchtes Material bitte über die normalen Odoo-Rückgaben bearbeiten. Alle zugehörigen Berichte müssen vorher geprüft und an Verkauf übergeben sein.</div>
+                <field name="material_line_ids" invisible="not material_only"><list create="false" delete="false"><field name="name"/><field name="unit"/><field name="quoted"/><field name="supplied"/><field name="consumed"/><field name="remaining"/></list></field>
                 <footer>
-                    <button name="action_approve" type="object" string="Freigeben und an Verkauf übergeben" class="btn-primary"/>
-                    <button string="Abbrechen" special="cancel" class="btn-secondary"/>
+                    <button name="action_approve" type="object" string="Freigeben und an Verkauf übergeben" class="btn-primary" invisible="material_only"/>
+                    <button name="action_approve" type="object" string="Materialverbrauch für Abrechnung freigeben" class="btn-primary" invisible="not material_only" confirm="Die Materialmengen des gesamten Auftrags an den geprüften Verbrauch anpassen?"/><button string="Abbrechen" special="cancel" class="btn-secondary"/>
                 </footer>
             </form>
         </field>

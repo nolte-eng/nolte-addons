@@ -102,8 +102,10 @@
                             <group><field name="work_description"/><field name="work_result"/><field name="public_note"/><field name="internal_note"/></group>
                         </page>
                         <page string="Material">
+                            <button name="action_open_material_review" type="object" string="Materialabgleich des Auftrags" groups="nolte_stundenbericht.group_stundenbericht_approver" invisible="not sale_order_id or state not in ('ready_to_bill', 'billed')"/>
+                            <p class="text-muted">Mitgeliefertes Material: 0 bedeutet nicht verwendet. Restmengen berücksichtigen alle Berichte desselben Verkaufsauftrags.</p>
                             <field name="material_ids">
-                                <list editable="bottom"><field name="product_id"/><field name="name"/><field name="quantity"/><field name="unit"/><field name="note"/></list>
+                                <list editable="bottom"><field name="product_id"/><field name="name"/><field name="source_sale_line_id" optional="hide" readonly="1"/><field name="supplied_quantity"/><field name="consumption_recorded"/><field name="quantity" string="Verbraucht"/><field name="remaining_quantity"/><field name="unit"/><field name="note"/></list>
                             </field>
                         </page>
                         <page string="Einsatzabschluss">

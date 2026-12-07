@@ -39,3 +39,5 @@ access_nolte_bmf_rate_hours_read,BMF-Tarife für Stundenberichte lesen,nolte_spe
 access_report_email_wizard_user,Report email wizard user,model_nolte_service_report_email_wizard,group_stundenbericht_user,1,1,1,1
 access_billing_wizard_approver,nolte.service.report.billing.wizard approver,model_nolte_service_report_billing_wizard,group_stundenbericht_approver,1,1,1,1
 access_billing_wizard_line_approver,nolte.service.report.billing.wizard.line approver,model_nolte_service_report_billing_wizard_line,group_stundenbericht_approver,1,1,1,1
+
+access_billing_material_approver,billing material approver,model_nolte_service_report_billing_material_line,nolte_stundenbericht.group_stundenbericht_approver,1,1,1,1

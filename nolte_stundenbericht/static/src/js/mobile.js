@@ -467,7 +467,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const select = field("taskId");
         if (taskClaimInProgress) return;
         const chosen = select.value;
-        if (!chosen) { applyTaskDefaults(); scheduleAutoSave(); return; }
+        if (!chosen) { applyTaskDefaults(); scheduleAutoSave(); window.dispatchEvent(new Event("nolte:material-context-changed")); return; }
         select.disabled = true;
         taskClaimInProgress = true;
         try {
@@ -484,7 +484,7 @@ document.addEventListener("DOMContentLoaded", () => {
             select.value = currentDraft?.taskId || "";
             applyTaskDefaults();
             say(`Auftrag konnte nicht übernommen werden: ${error.message}`, true);
-        } finally { select.disabled = false; taskClaimInProgress = false; }
+        } finally { select.disabled = false; taskClaimInProgress = false; window.dispatchEvent(new Event("nolte:material-context-changed")); }
     });
     window.addEventListener("nolte:task-archived", event => {
         const id = String(event.detail.taskId || "");
@@ -989,7 +989,7 @@ document.addEventListener("DOMContentLoaded", () => {
         if (syncCompleted) window.dispatchEvent(new Event("nolte:sync-complete"));
         say("Gespeicherte Berichtsdaten wurden geladen. Änderungen kannst du bearbeiten und erneut synchronisieren.");
     };
-    window.nolteStundenbericht = {drafts, loadDraft, loadServerReport, newReport, deleteDraft, ensureDraft, getCurrentDraftUuid: () => currentDraft?.mobileUuid || null, getCurrentReport: () => report, getCurrentEmployeeId: () => currentDraft?.employeeId || Number(activeEmployeeId), getTaskLabel: taskId => assignmentsById.get(String(taskId))?.customerName || ""};
+    window.nolteStundenbericht = {getMaterialContext: () => ({mobileUuid:currentDraft?.mobileUuid, taskId:field("taskId").value, busy:taskClaimInProgress}), drafts, loadDraft, loadServerReport, newReport, deleteDraft, ensureDraft, getCurrentDraftUuid: () => currentDraft?.mobileUuid || null, getCurrentReport: () => report, getCurrentEmployeeId: () => currentDraft?.employeeId || Number(activeEmployeeId), getTaskLabel: taskId => assignmentsById.get(String(taskId))?.customerName || ""};
     if (taskBackLink) taskBackLink.onclick = async event => {
         event.preventDefault();
         if (syncInProgress) return say("Bitte die laufende Übertragung abwarten.", true);
@@ -1045,6 +1045,8 @@ document.addEventListener("DOMContentLoaded", () => {
             await saveDraftLocally(true);
             locallySaved = true;
             await window.nolteStundenbericht?.checklist?.ready?.();
+            await window.nolteStundenbericht?.materials?.ready?.();
+            window.nolteStundenbericht?.materials?.validate?.();
             await saveDraftLocally(true);
             if (!validateTimeBlocks() || !form.checkValidity()) {
                 transferStatus.textContent = "Bitte die Pflichtfelder und Zeiten prüfen. Deine Eingaben sind lokal gespeichert.";
