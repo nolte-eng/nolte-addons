@@ -675,7 +675,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const buildDraft = async () => buildDraftNow(await boot);
     const backup = createDraftBackupQueue({
         snapshot: () => currentDraft ? JSON.parse(JSON.stringify(currentDraft)) : null,
-        enabled: () => navigator.onLine && !syncInProgress && !taskClaimInProgress && !restoringDraft && Boolean(currentDraft) && (!report || ["draft", "returned"].includes(report.state)),
+        enabled: () => navigator.onLine && !syncCompleted && !syncInProgress && !taskClaimInProgress && !restoringDraft && Boolean(currentDraft) && (!report || ["draft", "returned"].includes(report.state)),
         send: (draft, signal) => {
             const attempted={...draft}; delete attempted.lastBackupAttempt;
             const entries=drafts();
@@ -711,6 +711,9 @@ document.addEventListener("DOMContentLoaded", () => {
     window.addEventListener("online", () => backup.flush(true));
     const persistBeforeSuspension = () => {
         if (!bootstrapData || syncInProgress || restoringDraft || (!currentDraft && !contentRevision)) return;
+        // Opening the signature composer hides the app. A fully transferred
+        // report must not become a pending raw draft just because of that.
+        if (syncCompleted && contentRevision === persistedContentRevision) return;
         if (report && !["draft", "returned"].includes(report.state)) return;
         clearTimeout(autoSaveTimer);
         try {
@@ -1063,7 +1066,7 @@ document.addEventListener("DOMContentLoaded", () => {
             report = result;
             // Keep the UUID and server revision so later edits update the same
             // report instead of creating another one.
-            currentDraft = {...currentDraft, serverRevision: result.serverRevision, taskId: result.taskId || currentDraft.taskId};
+            currentDraft = {...currentDraft, serverRevision: result.serverRevision, serverSavedRevision:active.mobileRevision, taskId: result.taskId || currentDraft.taskId};
             updateTaskBackLink(result.taskId || currentDraft.taskId);
             if (sentRevision !== contentRevision) {
                 await saveDraftLocally(true);
@@ -1083,6 +1086,7 @@ document.addEventListener("DOMContentLoaded", () => {
             }
             updateCustomerEmailPanel();
             syncCompleted = true;
+            backup.reset();
             localStorage.setItem(SYNCED_STATE_KEY, "1");
             transferStatus.textContent = "Bericht übertragen. Bitte prüfen und unterschreiben lassen.";
             window.dispatchEvent(new Event("nolte:sync-complete"));
